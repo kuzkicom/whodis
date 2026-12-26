@@ -7,6 +7,13 @@ import (
 )
 
 const ProtocolVersion = 6
+const minimumProtocolVersion = 5
+
+type engineLimits struct {
+	MaxBatchItems  int `json:"max_batch_items"`
+	MaxWorkers     int `json:"max_workers"`
+	DefaultWorkers int `json:"default_workers"`
+}
 
 type request struct {
 	JSONRPC string          `json:"jsonrpc"`
@@ -39,6 +46,8 @@ type helloParams struct {
 }
 
 type helloResult struct {
+	Limits                     *engineLimits                      `json:"limits,omitempty"`
+	SupportedVersions          []int                              `json:"supported_versions,omitempty"`
 	ProtocolVersion            int                                `json:"protocol_version"`
 	EngineVersion              string                             `json:"engine_version"`
 	Capabilities               []string                           `json:"capabilities"`
@@ -111,9 +120,11 @@ type rawResult struct {
 }
 
 type runResult struct {
-	Token    string       `json:"token"`
-	Items    []reportItem `json:"items"`
-	Canceled bool         `json:"canceled,omitempty"`
+	EvictedTokens []string     `json:"evicted_tokens,omitempty"`
+	ExpiresAtMS   int64        `json:"expires_at_ms,omitempty"`
+	Token         string       `json:"token"`
+	Items         []reportItem `json:"items"`
+	Canceled      bool         `json:"canceled,omitempty"`
 }
 
 type exportResult struct {

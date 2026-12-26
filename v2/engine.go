@@ -175,7 +175,7 @@ func (engine *Engine) Run(ctx context.Context, request Request) (Report, error) 
 		}
 	}
 	emit("started")
-	request = request.WithDNSDefaults()
+	request = request.permittedRequest()
 	registrationCtx, cancelRegistration := stageContext(runContext, request.StageTimeouts.Registration)
 	defer cancelRegistration()
 	dnsCtx, cancelDNS := stageContext(runContext, request.StageTimeouts.DNS)
@@ -263,10 +263,10 @@ func (engine *Engine) RunBatch(ctx context.Context, batch BatchRequest) (BatchRe
 	}
 	workers := batch.Workers
 	if workers == 0 {
-		workers = defaultBatchWorkers
+		workers = DefaultBatchWorkers
 	}
-	if workers < 1 || workers > maximumBatchWorkers {
-		return BatchReport{}, lookupError(ErrorInvalidInput, fmt.Sprintf("batch workers must be between 1 and %d", maximumBatchWorkers), nil)
+	if workers < 1 || workers > MaximumBatchWorkers {
+		return BatchReport{}, lookupError(ErrorInvalidInput, fmt.Sprintf("batch workers must be between 1 and %d", MaximumBatchWorkers), nil)
 	}
 	if workers > len(batch.Requests) {
 		workers = len(batch.Requests)
@@ -355,10 +355,10 @@ func (engine *Engine) RunStream(ctx context.Context, requests <-chan Request, op
 	}
 	workers := options.Workers
 	if workers == 0 {
-		workers = defaultBatchWorkers
+		workers = DefaultBatchWorkers
 	}
-	if workers < 1 || workers > maximumBatchWorkers {
-		return lookupError(ErrorInvalidInput, fmt.Sprintf("stream workers must be between 1 and %d", maximumBatchWorkers), nil)
+	if workers < 1 || workers > MaximumBatchWorkers {
+		return lookupError(ErrorInvalidInput, fmt.Sprintf("stream workers must be between 1 and %d", MaximumBatchWorkers), nil)
 	}
 	streamContext, cancel := context.WithCancel(ctx)
 	defer cancel()

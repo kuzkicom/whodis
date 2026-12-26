@@ -7,12 +7,31 @@
 #include <string_view>
 
 #include <nuski/core/theme.h>
+#include <nuski/ui/theme_style.h>
 
 namespace Appearance {
 
 inline constexpr double MinimumTextContrast = 4.5;
 inline constexpr double MinimumHoverSeparation = 1.15;
 inline constexpr double MaximumHoverSeparation = 3.0;
+
+enum class ColorScheme { System, Light, Dark };
+
+struct Preferences {
+    ColorScheme scheme = ColorScheme::System;
+    nuski::ui::ThemeStyle style{
+        .buttonStyle = nuski::ui::ButtonStylePreset::Compact,
+        .interfaceStyle = nuski::ui::InterfaceStyle::Desktop,
+        .density = nuski::ui::UiDensity::Standard,
+    };
+
+    [[nodiscard]] bool isDark(bool systemDark) const noexcept
+    {
+        return scheme == ColorScheme::Dark || (scheme == ColorScheme::System && systemDark);
+    }
+
+    bool operator==(const Preferences&) const = default;
+};
 
 enum class ColorGroup : std::size_t {
     Active = 0,

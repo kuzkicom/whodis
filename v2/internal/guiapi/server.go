@@ -10,12 +10,14 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 
 	"github.com/Alex9001/whodis/v2"
+	"github.com/Alex9001/whodis/v2/internal/preview"
 )
 
 type engineRunner interface {
@@ -46,12 +48,12 @@ const (
 
 // Server exposes the Whodis engine to a desktop frontend over JSON-RPC.
 type Server struct {
-	version             string
-	engine              engineRunner
-	engineFactory       func(whodis.NetworkPolicy) engineRunner
-	input               io.Reader
-	output              io.Writer
-	maxInlineFrameBytes int64
+	version              string
+	engine               engineRunner
+	engineFactory        func(whodis.NetworkPolicy) engineRunner
+	input                io.Reader
+	output               io.Writer
+	maxInlineFrameBytes  int64
 	snapshotDir          string
 	cloudRangeStore      *whodis.CloudRangeStore
 	cloudRangeHTTPClient *http.Client
@@ -63,12 +65,14 @@ type Server struct {
 	cancels       map[string]context.CancelFunc
 	results       map[string]storedResult
 	resultIDs     []string
-	resultBytes   int64
-	nextToken     atomic.Uint64
-	nextRun       atomic.Uint64
-	writeFailed   chan struct{}
-	writeErr      error
-	group         sync.WaitGroup
+	// Bounded identifiers and reasons only, never the reports themselves.
+	retired     []retiredResult
+	resultBytes int64
+	nextToken   atomic.Uint64
+	nextRun     atomic.Uint64
+	writeFailed chan struct{}
+	writeErr    error
+	group       sync.WaitGroup
 }
 
 // NewServerWithEngine constructs a protocol-v6 server with an explicitly
@@ -201,6 +205,8 @@ func (server *Server) handle(rpcRequest request) {
 			return
 		}
 		server.writeResult(rpcRequest.ID, result)
+	case "preview":
+		server.handlePreview(rpcRequest.ID, params)
 	case "run":
 		var params runParams
 		if err := decodeParams(rpcRequest.Params, &params); err != nil {
@@ -238,7 +244,7 @@ func (server *Server) handle(rpcRequest request) {
 		}
 		stored, ok := server.loadResult(params.Token)
 		if !ok {
-			server.writeError(rpcRequest.ID, -32602, "unknown or expired result token", nil)
+			server.resultUnavailable(rpcRequest.ID, params.Token)
 			return
 		}
 		var rendered exportResult
@@ -268,20 +274,27 @@ func (server *Server) handleHello(id json.RawMessage, payload json.RawMessage) {
 		server.writeError(id, -32602, err.Error(), nil)
 		return
 	}
-	if params.ProtocolVersion < 5 {
-		server.writeError(id, -32602, "unsupported protocol version; supported versions are 5 and 6", map[string]any{"supported_versions": []int{5, ProtocolVersion}})
+	versions := []int{minimumProtocolVersion, ProtocolVersion}
+	if params.ProtocolVersion < minimumProtocolVersion {
+		server.writeError(id, -32602, fmt.Sprintf("unsupported protocol version; supported versions are %d and %d", minimumProtocolVersion, ProtocolVersion), map[string]any{"supported_versions": versions})
 		return
 	}
 	negotiated := min(params.ProtocolVersion, ProtocolVersion)
 	server.stateMutex.Lock()
-	server.legacyClient = negotiated == 5
+	server.legacyClient = negotiated < ProtocolVersion
 	server.stateMutex.Unlock()
-	server.writeResult(id, helloResult{
+	result := helloResult{
 		ProtocolVersion:            negotiated,
 		EngineVersion:              server.version,
 		Capabilities:               helloCapabilities(),
 		InvestigationLinkProviders: whodis.AvailableInvestigationLinkProviders(),
-	})
+	}
+	if negotiated >= 6 {
+		result.Capabilities = append(result.Capabilities, "preview", "result_expiry")
+		result.SupportedVersions = versions
+		result.Limits = &engineLimits{MaxBatchItems: maximumGUIBatchItems, MaxWorkers: whodis.MaximumBatchWorkers, DefaultWorkers: whodis.DefaultBatchWorkers}
+	}
+	server.writeResult(id, result)
 }
 
 func helloCapabilities() []string {
@@ -325,6 +338,10 @@ func validateRunParams(params runParams) error {
 			seen[index] = true
 		}
 	}
+	return validateOperationOptions(params)
+}
+
+func validateOperationOptions(params runParams) error {
 	switch params.Operation {
 	case whodis.OperationRegistration, whodis.OperationInspect, whodis.OperationDNSQuery, whodis.OperationDNSInventory,
 		whodis.OperationDNSCompare, whodis.OperationDNSTrace, whodis.OperationDNSTransfer,
@@ -332,8 +349,8 @@ func validateRunParams(params runParams) error {
 	default:
 		return fmt.Errorf("unknown operation %q", params.Operation)
 	}
-	if params.Workers < 0 || params.Workers > 32 {
-		return fmt.Errorf("workers must be between 1 and 32")
+	if params.Workers < 0 || params.Workers > whodis.MaximumBatchWorkers {
+		return fmt.Errorf("workers must be between 1 and %d", whodis.MaximumBatchWorkers)
 	}
 	if params.TimeoutMS < 0 || params.TimeoutMS > int((10*time.Minute)/time.Millisecond) {
 		return fmt.Errorf("timeout_ms must be between 1 and 600000")
@@ -422,7 +439,7 @@ func (server *Server) startRun(id json.RawMessage, params runParams) {
 	if params.BaseToken != "" {
 		stored, found := server.loadResult(params.BaseToken)
 		if !found || stored.reportBatch == nil {
-			server.writeError(id, -32602, "unknown or expired base result token", nil)
+			server.resultUnavailable(id, params.BaseToken)
 			return
 		}
 		if len(stored.inputs) != len(stored.reportBatch.Reports) {
@@ -470,8 +487,37 @@ func (server *Server) startRun(id json.RawMessage, params runParams) {
 	})
 }
 
-func (server *Server) runRequests(params runParams) []whodis.Request {
-	runNumber := server.nextRun.Add(1)
+// A preview is operation-wide, including for a batch. It needs neither
+// targets nor retained results, and never calls an engine or loads secrets.
+func (server *Server) handlePreview(id json.RawMessage, raw json.RawMessage) {
+	server.stateMutex.Lock()
+	legacy := server.legacyClient
+	server.stateMutex.Unlock()
+	if legacy {
+		server.writeError(id, -32601, "method not found", nil)
+		return
+	}
+	var params runParams
+	if err := decodeParams(raw, &params); err != nil {
+		server.writeError(id, -32602, err.Error(), nil)
+		return
+	}
+	if err := validateOperationOptions(params); err != nil {
+		server.writeError(id, -32602, err.Error(), nil)
+		return
+	}
+	var policy whodis.NetworkPolicy
+	if params.NetworkPolicy != nil {
+		policy = *params.NetworkPolicy
+	}
+	plan := preview.Describe(params.requestTemplate(), policy, preview.Storage{Desktop: true})
+	server.writeResult(id, struct {
+		preview.Plan
+		Summary string `json:"summary"`
+	}{plan, plan.Summary()})
+}
+
+func (params runParams) requestTemplate() whodis.Request {
 	timeout := 15 * time.Second
 	if params.Operation == whodis.OperationInvestigate {
 		timeout = 30 * time.Second
@@ -487,28 +533,36 @@ func (server *Server) runRequests(params runParams) []whodis.Request {
 	if fallback == "" {
 		fallback = whodis.FallbackUnavailable
 	}
-	investigation := params.Investigation
+
+	diagnose := params.Diagnose
+	diagnose.Timeout = timeout
+	diagnose.DNS = params.DNS
+	request := whodis.Request{
+		Operation: params.Operation, Timeout: timeout, DNS: params.DNS, Diagnose: diagnose,
+		Registration: whodis.LookupOptions{Protocol: protocol, Fallback: fallback, Server: strings.TrimSpace(params.Server), Timeout: timeout, RefreshBootstrap: params.RefreshBootstrap},
+	}
 	if params.Operation == whodis.OperationInvestigate {
-		investigation.DNS = params.DNS
-		investigation.OTXToken = inheritedOTXToken(investigation.OTXEndpoint)
-		if investigation.CloudRanges && investigation.CloudRangeStore == nil {
-			investigation.CloudRangeStore = server.cloudRanges()
-		}
+		request.Investigation = params.Investigation
+		request.Investigation.DNS = params.DNS
+	}
+	return request
+}
+
+func (server *Server) runRequests(params runParams) []whodis.Request {
+	runNumber := server.nextRun.Add(1)
+	template := params.requestTemplate()
+	permissions := template.Permissions()
+	if slices.Contains(permissions.Enrichments, "otx") {
+		template.Investigation.OTXToken = inheritedOTXToken(template.Investigation.OTXEndpoint)
+	}
+	if permissions.CloudRanges && template.Investigation.CloudRangeStore == nil {
+		template.Investigation.CloudRangeStore = server.cloudRanges()
 	}
 	requests := make([]whodis.Request, len(params.Targets))
 	for index, target := range params.Targets {
-		diagnose := params.Diagnose
-		diagnose.Timeout = timeout
-		diagnose.DNS = params.DNS
-		request := whodis.Request{
-			ID: fmt.Sprintf("run-%d-%d", runNumber, index), Operation: params.Operation,
-			Target: target, Timeout: timeout, DNS: params.DNS, Diagnose: diagnose,
-			Registration: whodis.LookupOptions{Protocol: protocol, Fallback: fallback, Server: strings.TrimSpace(params.Server), Timeout: timeout, RefreshBootstrap: params.RefreshBootstrap},
-		}
-		if params.Operation == whodis.OperationInvestigate {
-			request.Investigation = investigation
-		}
-		requests[index] = request
+		requests[index] = template
+		requests[index].ID = fmt.Sprintf("run-%d-%d", runNumber, index)
+		requests[index].Target = target
 	}
 	return requests
 }
@@ -719,7 +773,7 @@ func (server *Server) handleRaw(id json.RawMessage, rawParamsPayload json.RawMes
 	}
 	stored, ok := server.loadResult(params.Token)
 	if !ok {
-		server.writeError(id, -32602, "unknown or expired result token", nil)
+		server.resultUnavailable(id, params.Token)
 		return
 	}
 	if stored.reportBatch == nil {
@@ -823,6 +877,18 @@ func (server *Server) inlineFrameLimit() int64 {
 func (server *Server) buildRunResult(id json.RawMessage, token string, inputs []string, reports []whodis.Report, canceled bool) runResult {
 	items := reportItems(inputs, reports)
 	result := runResult{Token: token, Items: items, Canceled: canceled}
+	server.stateMutex.Lock()
+	if stored, ok := server.results[token]; ok && !server.legacyClient {
+		result.ExpiresAtMS = stored.storedAt.Add(storedResultTTL).UnixMilli()
+		// An older v6 client can ignore this field. Sending a separate
+		// notification would make that client reject the entire session.
+		for _, item := range server.retired {
+			if item.reason == "evicted" {
+				result.EvictedTokens = append(result.EvictedTokens, item.token)
+			}
+		}
+	}
+	server.stateMutex.Unlock()
 	rawBytes := rawSourcesContentBytes(items)
 	if rawBytes == 0 {
 		return result
@@ -1022,6 +1088,10 @@ func (server *Server) storeReportResult(batch whodis.BatchReport, inputs []strin
 		for i := range requests {
 			requests[i].Investigation.OTXToken = ""
 			requests[i].Investigation.CloudRangeStore = nil
+			for _, dns := range []*whodis.DNSOptions{&requests[i].DNS, &requests[i].Diagnose.DNS, &requests[i].Investigation.DNS} {
+				dns.GlobalpingToken = ""
+				dns.Transfer.TSIGSecret = ""
+			}
 		}
 		encodedRequests, err := json.Marshal(requests)
 		if err != nil {
@@ -1037,7 +1107,7 @@ func (server *Server) storeReportResult(batch whodis.BatchReport, inputs []strin
 	defer server.stateMutex.Unlock()
 	server.pruneResultsLocked(time.Now())
 	for len(server.resultIDs) >= maximumStoredResults || (len(server.resultIDs) > 0 && server.resultBytes+size > maximumStoredResultBytes) {
-		server.removeOldestResultLocked()
+		server.removeOldestResultLocked("evicted")
 	}
 	server.results[token] = storedResult{reportBatch: &batch, inputs: append([]string(nil), inputs...), requests: requests, storedAt: time.Now(), bytes: size}
 	server.resultIDs = append(server.resultIDs, token)
@@ -1059,15 +1129,41 @@ func (server *Server) pruneResultsLocked(now time.Time) {
 		if now.Sub(oldest.storedAt) < storedResultTTL {
 			break
 		}
-		server.removeOldestResultLocked()
+		server.removeOldestResultLocked("expired")
 	}
 }
 
-func (server *Server) removeOldestResultLocked() {
+type retiredResult struct{ token, reason string }
+
+func (server *Server) resultUnavailable(id json.RawMessage, token string) {
+	reason := "unknown"
+	server.stateMutex.Lock()
+	for _, retired := range server.retired {
+		if retired.token == token {
+			reason = retired.reason
+			break
+		}
+	}
+	server.stateMutex.Unlock()
+	message := "This result is no longer available. Run the lookup again."
+	if reason == "expired" {
+		message = "This result expired. Run the lookup again."
+	}
+	if reason == "evicted" {
+		message = "This result was removed to make room for newer results. Run the lookup again."
+	}
+	server.writeError(id, -32602, message, map[string]string{"reason": reason, "token": token})
+}
+
+func (server *Server) removeOldestResultLocked(reason string) {
 	if len(server.resultIDs) == 0 {
 		return
 	}
 	oldestID := server.resultIDs[0]
+	server.retired = append(server.retired, retiredResult{oldestID, reason})
+	if len(server.retired) > maximumStoredResults {
+		server.retired = server.retired[1:]
+	}
 	server.resultIDs = server.resultIDs[1:]
 	server.resultBytes -= server.results[oldestID].bytes
 	delete(server.results, oldestID)

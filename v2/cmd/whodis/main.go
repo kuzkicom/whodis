@@ -12,12 +12,14 @@ import (
 	"path/filepath"
 	"runtime"
 	"runtime/debug"
+	"slices"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/Alex9001/whodis/v2"
 	"github.com/Alex9001/whodis/v2/internal/helpdocs"
+	"github.com/Alex9001/whodis/v2/internal/preview"
 
 	"golang.org/x/term"
 	"gopkg.in/yaml.v3"
@@ -92,7 +94,7 @@ type cliOptions struct {
 	cloudRanges       bool
 	cloudRangesSet    bool
 	cloudRangeStore   *whodis.CloudRangeStore
-	cloudEndpoints    map[string]string
+	dryRun            bool
 	schemaVersion     int
 	whyFinding        string
 	bundlePath        string
@@ -223,30 +225,46 @@ func runWithRuntime(args []string, stdout, stderr io.Writer, runtime cliRuntime)
 
 func runEngineTask(inputs []string, options cliOptions, format whodis.Format, color string, details bool, stdout, stderr io.Writer, runtime cliRuntime) int {
 	operation := taskOperation(options.task)
-	if code, ok := loadTaskSecretsAndConfig(&options, stderr, runtime); !ok {
+	config, exists, err := loadOptionalUserConfig(runtime)
+	if err != nil {
+		fmt.Fprintln(stderr, "whodis:", err)
+		return 1
+	}
+	if exists {
+		applyUserConfigDefaults(&options, config)
+	}
+	template := options.requestTemplate()
+	policy := whodis.NetworkPolicy{AllowPrivate: options.allowPrivate, AllowInsecureHTTP: options.allowInsecureHTTP}
+	if options.dryRun {
+		return renderPreview(template, policy, options, len(inputs), format, stdout, stderr)
+	}
+	if code, ok := loadTransferSecret(&options, stderr, runtime); !ok {
 		return code
 	}
-	if options.cloudRanges && operation == whodis.OperationInvestigate {
+	permissions := template.Permissions()
+	if permissions.CloudRanges {
 		store, _, err := newCloudRangeStoreForCLI(runtime)
 		if err != nil {
 			fmt.Fprintln(stderr, "whodis:", err)
 			return 1
 		}
 		options.cloudRangeStore = store
-		options.cloudEndpoints = cloudEndpointOverrides(runtime)
 	}
-	dnsOptions := buildEngineDNSOptions(options, runtime)
-	registration := whodis.LookupOptions{
-		Protocol: options.protocol, Fallback: options.fallback, Server: options.server,
-		Timeout: options.timeout, RefreshBootstrap: options.refreshBootstrap,
+	dnsOptions, registration := template.DNS, template.Registration
+	dnsOptions.Transfer = options.transfer
+	if permissions.Globalping {
+		dnsOptions.GlobalpingToken = runtimeGetenv(runtime, "GLOBALPING_TOKEN")
 	}
-	otxToken := runtimeGetenv(runtime, "WHODIS_OTX_API_KEY")
+	otxToken := ""
+	if slices.Contains(permissions.Enrichments, "otx") {
+		otxToken = runtimeGetenv(runtime, "WHODIS_OTX_API_KEY")
+	}
 	ctx, stopSignals := runtime.commandContext()
 	defer stopSignals()
 
 	engine := runtime.engineFor(whodis.EngineOptions{
 		Timeout:       options.timeout,
-		NetworkPolicy: whodis.NetworkPolicy{AllowPrivate: options.allowPrivate, AllowInsecureHTTP: options.allowInsecureHTTP},
+		NetworkPolicy: policy,
 	})
 	defer engine.Close()
 
@@ -254,6 +272,38 @@ func runEngineTask(inputs []string, options cliOptions, format whodis.Format, co
 		return runStreamingTask(ctx, engine, inputs, operation, options, registration, dnsOptions, otxToken, format, stdout, stderr, runtime)
 	}
 	return runBatchTask(ctx, engine, inputs, operation, options, registration, dnsOptions, otxToken, format, color, details, stdout, stderr, runtime)
+}
+
+func renderPreview(request whodis.Request, policy whodis.NetworkPolicy, options cliOptions, count int, format whodis.Format, stdout, stderr io.Writer) int {
+	if request.Permissions().DNS {
+		// validateTransferCLIOptions already checked the TSIG pairing. Leave
+		// the key out of DNS validation so preview never needs to load it.
+		dns := request.DNS
+		dns.Transfer.TSIGName, dns.Transfer.TSIGSecret = "", ""
+		if err := whodis.ValidateDNSOptions(dns); err != nil {
+			fmt.Fprintln(stderr, "whodis:", err)
+			return 2
+		}
+	}
+	plan := preview.Describe(request, policy, preview.Storage{
+		Snapshot: options.saveSnapshot, Bundle: options.bundlePath != "", Resume: options.resume != "",
+		Output: options.resume == "" && options.output != "" && options.output != "-", Redact: options.redact,
+	})
+	plan.TargetCount = count
+	var err error
+	switch format {
+	case whodis.FormatJSON, whodis.FormatNDJSON:
+		err = json.NewEncoder(stdout).Encode(plan)
+	case whodis.FormatYAML:
+		err = yaml.NewEncoder(stdout).Encode(plan)
+	default:
+		_, err = fmt.Fprintln(stdout, plan.Text())
+	}
+	if err != nil {
+		fmt.Fprintln(stderr, "whodis:", err)
+		return 1
+	}
+	return 0
 }
 
 func taskOperation(task cliTask) whodis.Operation {
@@ -286,7 +336,7 @@ func runtimeGetenv(runtime cliRuntime, key string) string {
 	return runtime.getenv(key)
 }
 
-func loadTaskSecretsAndConfig(options *cliOptions, stderr io.Writer, runtime cliRuntime) (int, bool) {
+func loadTransferSecret(options *cliOptions, stderr io.Writer, runtime cliRuntime) (int, bool) {
 	if options.tsigSecretEnv != "" {
 		options.transfer.TSIGSecret = strings.TrimSpace(runtimeGetenv(runtime, options.tsigSecretEnv))
 		if options.transfer.TSIGSecret == "" {
@@ -305,14 +355,6 @@ func loadTaskSecretsAndConfig(options *cliOptions, stderr io.Writer, runtime cli
 			fmt.Fprintln(stderr, "whodis: TSIG secret file is empty")
 			return 2, false
 		}
-	}
-	config, exists, err := loadOptionalUserConfig(runtime)
-	if err != nil {
-		fmt.Fprintln(stderr, "whodis:", err)
-		return 1, false
-	}
-	if exists {
-		applyUserConfigDefaults(options, config)
 	}
 	return 0, true
 }
@@ -344,7 +386,13 @@ func applyUserConfigDefaults(options *cliOptions, config userConfig) {
 	}
 }
 
-func buildEngineDNSOptions(options cliOptions, runtime cliRuntime) whodis.DNSOptions {
+// requestTemplate is deliberately independent of secret sources and stores.
+func (options cliOptions) requestTemplate() whodis.Request {
+	registration := whodis.LookupOptions{Protocol: options.protocol, Fallback: options.fallback, Server: options.server, Timeout: options.timeout, RefreshBootstrap: options.refreshBootstrap}
+	return buildEngineRequest("", taskOperation(options.task), options, registration, buildEngineDNSOptions(options), "")
+}
+
+func buildEngineDNSOptions(options cliOptions) whodis.DNSOptions {
 	recursive := !options.noRecursion
 	dnsOptions := whodis.DNSOptions{
 		Types: options.recordTypes, Class: options.dnsClass,
@@ -352,7 +400,6 @@ func buildEngineDNSOptions(options cliOptions, runtime cliRuntime) whodis.DNSOpt
 		Recursive: &recursive, CheckingDisabled: options.checkingDisabled,
 		EDNS: options.edns, Transfer: options.transfer, Globalping: options.globalping,
 		GlobalpingLocations: options.globalpingFrom, GlobalpingLimit: options.globalpingLimit,
-		GlobalpingToken: runtimeGetenv(runtime, "GLOBALPING_TOKEN"),
 	}
 	if options.task == taskDNSTrace && len(dnsOptions.Types) == 0 {
 		dnsOptions.Types = []string{"A"}
@@ -373,8 +420,8 @@ func buildEngineRequest(input string, operation whodis.Operation, options cliOpt
 			ExternalLinkTemplate: options.investigationLink,
 			OTXEndpoint:          options.otxEndpoint, OTXToken: otxToken,
 			RPKIEndpoint: options.rpkiEndpoint, CTEndpoint: options.ctEndpoint,
-			CloudRanges: options.cloudRanges, CloudRangesAutoRefresh: options.cloudRanges,
-			CloudRangeStore: options.cloudRangeStore, CloudRangeEndpoints: options.cloudEndpoints,
+			CloudRanges:     options.cloudRanges,
+			CloudRangeStore: options.cloudRangeStore,
 		}
 	}
 	return request
@@ -406,7 +453,11 @@ func runBatchTask(ctx context.Context, engine *whodis.Engine, inputs []string, o
 		printLookupError(stderr, ctx.Err(), format)
 		return 1
 	}
-	batch = applyCLIOutputTransforms(batch, options)
+	batch, err = applyCLIOutputTransforms(batch, options)
+	if err != nil {
+		fmt.Fprintln(stderr, "whodis:", err)
+		return 1
+	}
 	writer, closeWriter, err := openOutput(options.output, options.force, stdout)
 	if err != nil {
 		fmt.Fprintln(stderr, "whodis:", err)
@@ -452,12 +503,12 @@ func runBatchTask(ctx context.Context, engine *whodis.Engine, inputs []string, o
 	return reportFailureSummary(stderr, len(batch.Reports), failures, singleErrorKind)
 }
 
-func applyCLIOutputTransforms(batch whodis.BatchReport, options cliOptions) whodis.BatchReport {
+func applyCLIOutputTransforms(batch whodis.BatchReport, options cliOptions) (whodis.BatchReport, error) {
 	batch = applyCLISchemaVersion(batch, options.schemaVersion)
 	if options.redact {
-		batch = whodis.RedactBatchReport(batch)
+		return whodis.RedactForExport(batch, whodis.RedactionOptions{})
 	}
-	return batch
+	return batch, nil
 }
 
 func applyCLISchemaVersion(batch whodis.BatchReport, schema int) whodis.BatchReport {
@@ -812,12 +863,12 @@ func openStreamOutput(options cliOptions, needsLeadingNewline bool, stdout io.Wr
 }
 
 func newStreamReportEmitter(writer io.Writer, format whodis.Format, schemaVersion int, redact bool) (func(whodis.Report) error, error) {
-	transform := func(report whodis.Report) whodis.Report {
+	transform := func(report whodis.Report) (whodis.Report, error) {
 		report = applyCLISchemaVersion(whodis.BatchReport{Reports: []whodis.Report{report}}, schemaVersion).Reports[0]
 		if redact {
-			report = whodis.RedactReport(report)
+			return whodis.RedactForExport(report, whodis.RedactionOptions{})
 		}
-		return report
+		return report, nil
 	}
 	if format == whodis.FormatCSV {
 		csvWriter := csv.NewWriter(writer)
@@ -832,7 +883,11 @@ func newStreamReportEmitter(writer io.Writer, format whodis.Format, schemaVersio
 			return nil, err
 		}
 		return func(report whodis.Report) error {
-			if err := csvWriter.Write(whodis.ReportCSVRow(transform(report))); err != nil {
+			report, err := transform(report)
+			if err != nil {
+				return err
+			}
+			if err := csvWriter.Write(whodis.ReportCSVRow(report)); err != nil {
 				return err
 			}
 			csvWriter.Flush()
@@ -843,7 +898,11 @@ func newStreamReportEmitter(writer io.Writer, format whodis.Format, schemaVersio
 		}, nil
 	}
 	return func(report whodis.Report) error {
-		payload, err := json.Marshal(transform(report))
+		report, err := transform(report)
+		if err != nil {
+			return err
+		}
+		payload, err := json.Marshal(report)
 		if err != nil {
 			return err
 		}
@@ -1268,25 +1327,7 @@ func taskDNSMode(task cliTask) whodis.DNSMode {
 }
 
 func validateTaskTargets(inputs []string, task cliTask) error {
-	operation := whodis.OperationRegistration
-	switch task {
-	case taskScan:
-		operation = whodis.OperationInspect
-	case taskAXFR, taskDNSTransfer:
-		operation = whodis.OperationDNSTransfer
-	case taskDNSQuery:
-		operation = whodis.OperationDNSQuery
-	case taskDNSInventory:
-		operation = whodis.OperationDNSInventory
-	case taskDNSCompare:
-		operation = whodis.OperationDNSCompare
-	case taskDNSTrace:
-		operation = whodis.OperationDNSTrace
-	case taskDiagnose:
-		operation = whodis.OperationDiagnose
-	case taskInvestigate:
-		operation = whodis.OperationInvestigate
-	}
+	operation := taskOperation(task)
 	for _, input := range inputs {
 		if _, err := whodis.ParseSubject(input, operation); err != nil {
 			return err
@@ -1657,6 +1698,7 @@ Common options:
       --force               overwrite an existing output file or evidence bundle
       --why <finding-id>    print detailed evidence for one finding; absent IDs exit 3
       --bundle <dir|zip>    write a chain-of-custody evidence bundle
+      --dry-run             preview possible contacts and storage without running
       --redact              strip contact PII, raw sources, and private/local resolvers
       --schema 5|6          emit schema version 6 (default) or legacy-compatible 5
       --resume <file>       resume an NDJSON run, skipping targets already completed
@@ -1692,7 +1734,7 @@ DNS:
 
 Investigation (explicit third-party enrichment is off by default):
       --enrich otx,rpki,ct query optional OTX, RPKI, and certificate-transparency enrichments
-      --cloud-ranges       opt in to local cloud/CDN range enrichment (off by default)
+      --cloud-ranges       use cached cloud/CDN ranges (refresh separately with data refresh)
       --no-cloud-ranges    override a saved cloud-ranges preference for this run
       --related-limit <n>  retain 1-100 related observations (default: 25)
       --research-links <selection>
@@ -1780,15 +1822,20 @@ status, nameservers, dnssec, protocol.
 
 Example: whodis get expiration,registrar,status google.com yahoo.com --plain
 `)
-	case taskDNSQuery, taskDNSCompare, taskDNSTrace, taskDNSTransfer:
+	case taskDNSQuery, taskDNSInventory, taskDNSCompare, taskDNSTrace, taskDNSTransfer:
 		printDNSUsage(writer)
+		return
 	case taskDiagnose:
 		printDiagnoseUsage(writer)
+		return
 	case taskInvestigate:
 		printInvestigateUsage(writer)
+		return
 	default:
 		printUsage(writer)
+		return
 	}
+	fmt.Fprintln(writer, "\nUse --dry-run to preview possible contacts and local storage without starting a lookup.")
 }
 
 func printDNSUsage(writer io.Writer) {
@@ -1803,6 +1850,8 @@ Record types and classes may be mnemonics or numbers (for example HTTPS, TYPE65,
 Resolver values may be system, a host/IP, udp://, tcp://, tls://, https://, h3://, doq://,
 or a DNSCrypt sdns:// stamp.
 Repeat --resolver and choose --strategy first|all|fastest|random|consensus.
+
+Use --dry-run to preview possible contacts and local storage without starting a lookup.
 
 Transfer options: --ixfr --serial <number> --tls --tsig-name <name>
                   --tsig-secret-env <name>|--tsig-secret-file <path> --tsig-algorithm <name>
@@ -1822,7 +1871,8 @@ Runs bounded checks derived from the domain's published configuration: registrat
 DNS records, representative IPv4/IPv6 HTTPS reachability, HTTP redirects/status, TLS identity and ALPN,
 MX SMTP/EHLO/STARTTLS, mail policies, and advertised SRV services. This is not a generic port scanner.
 
---trace enables optional path work. --remote opts in to configured remote probes; neither is run by default.
+--trace enables optional path work. --remote opts in to configured remote probes.
+Use --dry-run to preview possible contacts and local storage without starting a lookup.
 
 Example: whodis diagnose example.com --dashboard
 `)
@@ -1840,13 +1890,14 @@ Whodis reads at most 1 MiB of the final homepage response. It does not execute J
 assets, crawl additional pages, calculate browser performance metrics, or run a generic port scan.
 
 Third-party enrichment is off by default. Use --enrich otx,rpki,ct to request AlienVault OTX,
-RPKI routing, and certificate-transparency observations; WHODIS_OTX_API_KEY is read from the
-environment when present. Cloud/CDN range attribution is also opt-in and never auto-fetches while off.
+RPKI routing, and certificate-transparency observations. OTX can use WHODIS_OTX_API_KEY.
+Use whodis data refresh cloud-ranges to update the local range cache before a lookup.
 Related domains are live-checked and labelled current, stale, or unknown.
 
 Options:
   --enrich otx,rpki,ct               opt in to selected enrichment providers (repeatable/comma-separated)
-  --cloud-ranges                     opt in to cloud/CDN range attribution
+  --dry-run                          preview possible contacts and local storage without running
+  --cloud-ranges                     use cached cloud/CDN ranges only
   --no-cloud-ranges                  disable a saved cloud-ranges preference for this run
   --related-limit <1-100>            maximum related observations (default: 25)
   --research-links <selection>       core, all, off, or comma-separated provider IDs
@@ -1947,6 +1998,7 @@ func printAdvancedUsage(writer io.Writer) {
   -F, --fields <paths>      dot-path projections; numeric indexes and * wildcards are supported
       --why <finding-id>    print detailed evidence for one finding (exit 3 when absent)
       --bundle <dir|zip>    write report.json, raw evidence, and a SHA-256 manifest
+      --dry-run             preview possible contacts and storage without running
       --redact              privacy-redact output and evidence bundles
       --schema 5|6          emit schema version 6 (default) or legacy-compatible 5
 `)

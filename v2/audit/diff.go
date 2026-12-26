@@ -93,6 +93,10 @@ func canonicalRequestScope(request ReplayRequest) (string, error) {
 		return "", err
 	}
 	request.Target = subject.Canonical
+	return canonicalRequestOptions(request)
+}
+
+func canonicalRequestOptions(request ReplayRequest) (string, error) {
 	request.Timeout = ""
 	request.Registration.RefreshBootstrap = false
 	if request.DNS.Recursive != nil && *request.DNS.Recursive {

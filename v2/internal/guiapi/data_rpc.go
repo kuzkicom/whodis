@@ -81,23 +81,9 @@ func (server *Server) handleDataRPC(rpcRequest request) {
 	}
 }
 
-var knownCloudRangeFeeds = []string{
-	"aws",
-	"cloudflare",
-	"digitalocean",
-	"fastly",
-	"gcp",
-	"github",
-	"oracle",
-}
-
-func availableCloudRangeFeeds() []string {
-	return append([]string(nil), knownCloudRangeFeeds...)
-}
-
 func currentDataStatus(store *whodis.CloudRangeStore) dataStatusResult {
 	providers := cloudRangeStatus(store)
-	feeds := availableCloudRangeFeeds()
+	feeds := whodis.CloudRangeFeeds()
 	return dataStatusResult{Providers: providers, AvailableFeeds: feeds}
 }
 
@@ -110,7 +96,7 @@ func cloudRangeStatus(store *whodis.CloudRangeStore) []whodis.CloudRangeStatus {
 }
 
 func validateCloudProviders(providers []string) error {
-	available := availableCloudRangeFeeds()
+	available := whodis.CloudRangeFeeds()
 	for _, provider := range providers {
 		provider = strings.TrimSpace(provider)
 		if provider == "" {

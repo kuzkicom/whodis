@@ -22,7 +22,7 @@ void sendFrame(Object frame)
 }
 
 // The helper echoes requests and accepts scripted replies in any order.
-int fakeEngine(int protocol)
+int fakeEngine(const char* protocol)
 {
     std::string line;
     while (std::getline(std::cin, line)) {
@@ -31,9 +31,14 @@ int fakeEngine(int protocol)
             return 1;
         const auto method = getStringOr(*request, "method");
         const auto& id = request->at("id");
-        if (method == "hello")
-            sendFrame({{"id", id}, {"result", Object{{"protocol_version", protocol}, {"engine_version", "test"}}}});
-        else if (method == "deliver") {
+        if (method == "hello") {
+            Object hello{{"protocol_version", std::atoi(protocol)}, {"engine_version", "test"}};
+            if (std::string_view(protocol) == "6-features") {
+                hello["capabilities"] = Array{"preview", "result_expiry"};
+                hello["limits"] = Object{{"max_batch_items", 2}, {"max_workers", 3}, {"default_workers", 2}};
+            }
+            sendFrame({{"id", id}, {"result", std::move(hello)}});
+        } else if (method == "deliver") {
             sendFrame(*getObject(*request, "params"));
             sendFrame({{"id", id}, {"result", Object{}}});
         } else if (method == "data.status")
@@ -151,7 +156,13 @@ struct Scene {
         if (getString(run.params, "operation") == "registration")
             report["registration"] = Object{{"object", Object{{"registrar", "Test Registrar"}}}};
         Object item{{"input", input}, {"report", report}, {"raw_omitted", raw}, {"raw_available", raw}};
-        reply(run, {{"items", Array{item}}, {"token", token}});
+        Object data{{"items", Array{item}}, {"token", token}};
+        if (engine.supports("result_expiry")) {
+            data["expires_at_ms"] = std::int64_t{4102444800000};
+            if (token == "newest")
+                data["evicted_tokens"] = Array{"oldest"};
+        }
+        reply(run, std::move(data));
     }
 
     void lookup(const std::string& name, std::string token)
@@ -194,10 +205,51 @@ std::string readFile(const std::filesystem::path& path)
     return {std::istreambuf_iterator<char>(file), {}};
 }
 
+TEST_CASE("Eviction clears the old save action without discarding the displayed report")
+{
+    WhodisTest::TempSettingsGuard settings;
+    Scene s("6-features");
+    s.lookup("old.example", "oldest");
+    s.lookup("new.example", "newest");
+    CHECK(s.enabled("saveCurrent"));
+    s.trigger("back");
+    CHECK(s.main.currentResult().currentTarget() == "old.example");
+    CHECK(!s.enabled("saveCurrent") && !s.enabled("saveRedacted"));
+    CHECK(s.status().find("newer results") != std::string_view::npos);
+    s.trigger("forward");
+    CHECK(s.main.currentToken() == "newest" && s.enabled("saveCurrent"));
+}
+
+TEST_CASE("Privacy preview follows the selected operation and ignores stale replies")
+{
+    WhodisTest::TempSettingsGuard settings;
+    Scene s("6-features");
+    s.click("togglePrivacyPreview");
+    auto first = s.request("preview");
+    CHECK(!first.params.contains("targets"));
+    CHECK(getString(first.params, "operation") == "registration");
+    auto& mode = s.get<DynamicComboBox>("previewOperation");
+    REQUIRE(mode.selectByData("investigate"));
+    auto second = s.request("preview");
+    CHECK(!second.params.contains("targets"));
+    CHECK(getString(second.params, "operation") == "investigate");
+    const std::string summary = "Possible contacts · Registration, DNS and target services\n"
+                                "Optional services · None\nLocal · Temporary in-memory results";
+    s.reply(second, {{"summary", summary}});
+    s.reply(first, {{"summary", "Out of date"}});
+    CHECK(s.get<WrappedTextView>("previewDescription").text() == summary);
+    CHECK(s.requests.empty());
+    s.audit(false);
+    s.audit(true);
+    s.click("closePreview");
+    CHECK(!s.get<FlexBox>("privacyPreview").visible);
+}
+
 TEST_CASE("Stale validation, DNS-only subjects, busy requests and independent save destinations")
 {
     WhodisTest::TempSettingsGuard settings;
     Scene s;
+    CHECK(!s.get<Button>("togglePrivacyPreview").visible);
     s.target.setText("first.example");
     auto stale = s.request("parse");
     s.target.setText("");
@@ -481,6 +533,114 @@ TEST_CASE("Saved opt-ins are ignored and resetting network policy preserves sess
     CHECK(!getObject(*asObject(*stored), "investigation")->contains("enrichments"));
 }
 
+TEST_CASE("Appearance previews across open windows and Escape, Close and Cancel undo the preview")
+{
+    WhodisTest::TempSettingsGuard settings;
+    Scene s;
+    s.trigger("batch");
+    auto* first = s.main.batchWindow()->session();
+    s.trigger("batch");
+    auto* second = s.main.batchWindow()->session();
+    s.trigger("help");
+    auto* help = s.main.helpWindow().session();
+    REQUIRE(first && second && first != second && help);
+    const auto light = s.ctx.theme.window;
+    s.key(Key::K, ModCtrl);
+    s.get<LineEdit>("paletteQuery").setText("Appearance");
+    s.key(Key::Return);
+    REQUIRE(s.stack.top() && s.stack.top()->semanticId == "appearance");
+    s.get<SegmentedControl>("appearance.scheme").select(2);
+    s.get<ComboBox>("appearance.interface").select(4);
+    s.get<ComboBox>("appearance.buttons").select(3);
+    s.get<ComboBox>("appearance.density").select(2);
+    for (auto* session : {s.host.session(), first, second, help}) {
+        CHECK(session->context().theme.window == Appearance::fromHex("#171b20"));
+        CHECK(session->context().style.interfaceStyle == InterfaceStyle::HighContrast);
+        CHECK(session->context().style.buttonStyle == ButtonStylePreset::Pill);
+        CHECK(session->context().style.density == UiDensity::Comfortable);
+    }
+    CHECK(!SettingsStore().contains("appearance/scheme"));
+    s.audit(true);
+    s.key(Key::Escape);
+    REQUIRE(!s.stack.top());
+    for (auto* session : {s.host.session(), first, second, help}) {
+        CHECK(session->context().theme.window == light);
+        CHECK(session->context().style == Appearance::Preferences{}.style);
+    }
+    s.main.batchWindow()->close();
+    for (auto id : {"appearance/close", "appearance.cancel"}) {
+        s.trigger("appearance");
+        s.get<ComboBox>("appearance.buttons").select(5);
+        REQUIRE(s.host.session()->renderFrame());
+        s.click(id);
+        CHECK(!s.stack.top());
+        CHECK(s.ctx.style == Appearance::Preferences{}.style);
+        CHECK(!SettingsStore().contains("appearance/buttons"));
+    }
+}
+
+TEST_CASE("Saved appearance survives restart and defaults remain a preview until saved")
+{
+    WhodisTest::TempSettingsGuard settings;
+    {
+        Scene s;
+        CHECK(s.ctx.style == Appearance::Preferences{}.style);
+        s.trigger("appearance");
+        CHECK(s.get<ComboBox>("appearance.interface").value == "Desktop");
+        CHECK(s.get<ComboBox>("appearance.buttons").value == "Compact");
+        s.get<SegmentedControl>("appearance.scheme").select(2);
+        s.get<ComboBox>("appearance.interface").select(0);
+        s.get<ComboBox>("appearance.buttons").select(0);
+        s.get<ComboBox>("appearance.density").select(1);
+        s.click("appearance.save");
+        REQUIRE(!s.stack.top());
+        CHECK(SettingsStore().getString("appearance/buttons") == "classic");
+        s.trigger("batch");
+        s.trigger("help");
+        CHECK(s.main.batchWindow()->session()->appearance() == s.host.session()->appearance());
+        CHECK(s.main.helpWindow().session()->appearance() == s.host.session()->appearance());
+    }
+    Scene s;
+    const auto saved = s.host.session()->appearance();
+    CHECK(saved.scheme == Appearance::ColorScheme::Dark);
+    CHECK(saved.style.interfaceStyle == InterfaceStyle::Standard);
+    CHECK(saved.style.buttonStyle == ButtonStylePreset::Classic);
+    CHECK(saved.style.density == UiDensity::Compact);
+    s.trigger("appearance");
+    CHECK(s.get<ComboBox>("appearance.buttons").value == "Classic");
+    s.click("appearance.reset");
+    CHECK(s.host.session()->appearance() == Appearance::Preferences{});
+    CHECK(s.get<ComboBox>("appearance.interface").value == "Desktop");
+    CHECK(s.get<ComboBox>("appearance.buttons").value == "Compact");
+    s.audit(false);
+    s.click("appearance.cancel");
+    CHECK(s.host.session()->appearance() == saved);
+    s.trigger("appearance");
+    s.click("appearance.reset");
+    s.click("appearance.save");
+    CHECK(SettingsStore().getString("appearance/scheme") == "system");
+    CHECK(SettingsStore().getString("appearance/interface") == "desktop");
+    CHECK(SettingsStore().getString("appearance/buttons") == "compact");
+    CHECK(SettingsStore().getString("appearance/density") == "standard");
+}
+
+TEST_CASE("A failed appearance save leaves the preview open and cancellable")
+{
+    WhodisTest::TempSettingsGuard settings;
+    Scene s;
+    s.trigger("appearance");
+    s.get<ComboBox>("appearance.buttons").select(2);
+    // A regular file in place of the parent directory also fails for privileged test users.
+    REQUIRE(nuski::core::AtomicFile::write(settings.dir() / "file", "blocked"));
+    SettingsStore::setOverridePath(settings.dir() / "file" / "settings.json");
+    s.click("appearance.save");
+    REQUIRE(s.stack.top());
+    CHECK(s.get<Label>("appearance.hint").accessibleName.find("Could not save") != std::string::npos);
+    CHECK(s.ctx.style.buttonStyle == ButtonStylePreset::Soft);
+    s.click("appearance.cancel");
+    CHECK(s.ctx.style == Appearance::Preferences{}.style);
+}
+
 TEST_CASE("Batch closes independently and main close releases secondary windows")
 {
     WhodisTest::TempSettingsGuard settings;
@@ -568,7 +728,7 @@ TEST_CASE("Command palette, comparison, snapshot and help workflows pass both th
 int main(int, char** argv)
 {
     if (auto* version = std::getenv("WHODIS_MAIN_TEST_ENGINE"))
-        return fakeEngine(std::atoi(version));
+        return fakeEngine(version);
     selfPath = std::filesystem::absolute(argv[0]);
     return WhodisTest::runAllTests();
 }

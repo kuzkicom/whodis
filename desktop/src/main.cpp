@@ -44,8 +44,8 @@ int audit()
     for (bool dark : {false, true}) {
         auto session = WindowSession::createHeadless(loop, config);
         auto& ctx = session->context();
-        ctx.theme = Appearance::toThemeTokens(Appearance::themedPalette(Appearance::defaultLightPalette(), dark));
-        session->root().emplace<MainWindow>(loop, true, false);
+        session->setAppearance({dark ? Appearance::ColorScheme::Dark : Appearance::ColorScheme::Light});
+        session->root().emplace<MainWindow>(*session, true, false);
         nuski::agent::AgentBridge bridge(session->root(), ctx, config.width, config.height);
         const bool rendered = bridge.settle() && bridge.hasCoherentPixels();
         auto report = bridge.auditPassive();

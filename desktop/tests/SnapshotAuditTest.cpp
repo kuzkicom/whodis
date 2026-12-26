@@ -107,7 +107,12 @@ struct Scene {
 
     DynamicComboBox& combo(std::string_view id) { return get<DynamicComboBox>(id); }
     std::string status() { return get<Label>("auditStatus").accessibleName; }
-    void tab(std::size_t index) { get<ClosableTabBar>("auditTabs").select(index); }
+    void tab(std::size_t index)
+    {
+        get<ClosableTabBar>("auditTabs").select(index);
+        // StackBox updates page visibility during layout, before buttons can be activated.
+        REQUIRE(session->renderFrame());
+    }
 
     void click(std::string_view id)
     {

@@ -25,6 +25,13 @@ public:
     void start();
     bool isReady() const { return protocolVersion_ != 0; }
     int protocolVersion() const { return protocolVersion_; }
+    struct Limits {
+        int maxBatchItems = 1000;
+        int maxWorkers = 32;
+        int defaultWorkers = 4;
+    };
+    const Limits& limits() const { return limits_; }
+    bool supports(std::string_view capability) const;
     void setHandshakeTimeoutMsForTesting(int ms) { handshakeTimeoutMs_ = ms; }
     void setEnginePathForTesting(const std::filesystem::path& path) { testEnginePath_ = path; }
 
@@ -43,6 +50,7 @@ public:
 
     nuski::Signal<const std::string&, int, const JsonUtil::Array&> engineReady;
     nuski::Signal<const std::string&> engineUnavailable;
+    nuski::Signal<const std::string&, const std::string&> resultUnavailable;
     nuski::Signal<const std::string&, const std::string&, const JsonUtil::Value&> responseReceived;
     nuski::Signal<const std::string&, const std::string&, const std::string&> requestFailed;
     nuski::Signal<const JsonUtil::Object&> progressReceived;
@@ -50,6 +58,8 @@ public:
 
 private:
     void connectChild();
+    void rememberExpiry(const JsonUtil::Object& result);
+    void resetSession();
     void cancelHandshake();
     void readOutput(std::string_view chunk);
     void processLine(std::string_view line);
@@ -71,4 +81,7 @@ private:
     std::uint64_t generation_ = 0;
     std::uint64_t nextId_ = 0;
     int protocolVersion_ = 0;
+    Limits limits_;
+    std::vector<std::string> capabilities_;
+    std::map<std::string, nuski::EventLoop::TimerId> expiryTimers_;
 };

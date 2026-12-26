@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	mdns "github.com/miekg/dns"
@@ -46,29 +47,31 @@ func (fixture gatedRegistrationFixture) Lookup(ctx context.Context, _ Subject, _
 }
 
 func TestEngineCanceledBatchPreservesEveryInputSlot(t *testing.T) {
-	engine := NewEngine(EngineOptions{
-		Registration: blockingRegistrationFixture{},
-		DNS:          engineDNSFixture{},
-		Diagnose:     engineDiagnoseFixture{},
-	})
-	ctx, cancel := context.WithTimeout(context.Background(), time.Millisecond)
-	defer cancel()
-	batch, err := engine.RunBatch(ctx, BatchRequest{Workers: 1, Requests: []Request{
-		{Operation: OperationRegistration, Target: "one.example"},
-		{Operation: OperationRegistration, Target: "two.example"},
-		{Operation: OperationRegistration, Target: "three.example"},
-	}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(batch.Reports) != 3 {
-		t.Fatalf("reports = %d, want 3", len(batch.Reports))
-	}
-	for index, report := range batch.Reports {
-		if report.SchemaVersion != ReportSchemaVersion || report.Subject.Canonical == "" || len(report.Errors) != 1 {
-			t.Fatalf("report %d = %#v", index, report)
+	synctest.Test(t, func(t *testing.T) {
+		engine := NewEngine(EngineOptions{
+			Registration: blockingRegistrationFixture{},
+			DNS:          engineDNSFixture{},
+			Diagnose:     engineDiagnoseFixture{},
+		})
+		ctx, cancel := context.WithTimeout(context.Background(), time.Millisecond)
+		defer cancel()
+		batch, err := engine.RunBatch(ctx, BatchRequest{Workers: 1, Requests: []Request{
+			{Operation: OperationRegistration, Target: "one.example"},
+			{Operation: OperationRegistration, Target: "two.example"},
+			{Operation: OperationRegistration, Target: "three.example"},
+		}})
+		if err != nil {
+			t.Fatal(err)
 		}
-	}
+		if len(batch.Reports) != 3 {
+			t.Fatalf("reports = %d, want 3", len(batch.Reports))
+		}
+		for index, report := range batch.Reports {
+			if report.SchemaVersion != ReportSchemaVersion || report.Subject.Canonical == "" || len(report.Errors) != 1 {
+				t.Fatalf("report %d = %#v", index, report)
+			}
+		}
+	})
 }
 
 func TestNilEngineBatchReturnsError(t *testing.T) {
@@ -760,39 +763,41 @@ func (s *stageFixture) Investigate(ctx context.Context, _ Subject, _ *DiagnosisR
 }
 
 func TestEngineStageDeadlinesAndDNSDefaults(t *testing.T) {
-	s := &stageFixture{}
-	engine := NewEngine(EngineOptions{Registration: s, DNS: s, Diagnose: s, Investigation: s})
-	defer engine.Close()
-	req := Request{Operation: OperationInspect, Target: "example.test", Timeout: 5 * time.Second, DNS: DNSOptions{Resolvers: []string{"system"}}, StageTimeouts: StageTimeouts{Registration: time.Second, DNS: 2 * time.Second, Diagnose: 3 * time.Second, Investigation: time.Minute}}
-	if _, err := engine.Run(t.Context(), req); err != nil {
-		t.Fatal(err)
-	}
-	for _, op := range []Operation{OperationDiagnose, OperationInvestigate} {
-		req.Operation = op
-		report, err := engine.Run(t.Context(), req)
-		if err != nil || report.SchemaVersion != 6 || len(report.Findings) != 1 || report.Findings[0].Subject != req.Target || strings.Join(report.Findings[0].EvidenceRefs, ",") != "/diagnosis/dns" {
-			t.Fatalf("%s: %#v %v", op, report, err)
+	synctest.Test(t, func(t *testing.T) {
+		s := &stageFixture{}
+		engine := NewEngine(EngineOptions{Registration: s, DNS: s, Diagnose: s, Investigation: s})
+		defer engine.Close()
+		req := Request{Operation: OperationInspect, Target: "example.test", Timeout: 5 * time.Second, DNS: DNSOptions{Resolvers: []string{"system"}}, StageTimeouts: StageTimeouts{Registration: time.Second, DNS: 2 * time.Second, Diagnose: 3 * time.Second, Investigation: time.Minute}}
+		if _, err := engine.Run(t.Context(), req); err != nil {
+			t.Fatal(err)
 		}
-		if strings.Join(s.diagnosisDNS.Resolvers, ",") != "system" {
-			t.Fatalf("%s diagnosis DNS %#v", op, s.diagnosisDNS)
+		for _, op := range []Operation{OperationDiagnose, OperationInvestigate} {
+			req.Operation = op
+			report, err := engine.Run(t.Context(), req)
+			if err != nil || report.SchemaVersion != 6 || len(report.Findings) != 1 || report.Findings[0].Subject != req.Target || strings.Join(report.Findings[0].EvidenceRefs, ",") != "/diagnosis/dns" {
+				t.Fatalf("%s: %#v %v", op, report, err)
+			}
+			if strings.Join(s.diagnosisDNS.Resolvers, ",") != "system" {
+				t.Fatalf("%s diagnosis DNS %#v", op, s.diagnosisDNS)
+			}
 		}
-	}
-	if strings.Join(s.investigationDNS.Resolvers, ",") != "system" {
-		t.Fatalf("investigation DNS %#v", s.investigationDNS)
-	}
-	for _, stage := range []struct{ got, want time.Duration }{{s.registration, time.Second}, {s.dns, 2 * time.Second}, {s.diagnose, 3 * time.Second}, {s.investigation, 5 * time.Second}} {
-		if stage.got > stage.want || stage.got < stage.want-500*time.Millisecond {
-			t.Errorf("stage deadline in %v, want %v", stage.got, stage.want)
+		if strings.Join(s.investigationDNS.Resolvers, ",") != "system" {
+			t.Fatalf("investigation DNS %#v", s.investigationDNS)
 		}
-	}
-	req.Diagnose.DNS = DNSOptions{Class: "CH"}
-	req.Investigation.DNS = DNSOptions{CheckingDisabled: true}
-	if _, err := engine.Run(t.Context(), req); err != nil {
-		t.Fatal(err)
-	}
-	if s.diagnosisDNS.Class != "CH" || !s.investigationDNS.CheckingDisabled || s.diagnosisDNS.Resolvers != nil || s.investigationDNS.Resolvers != nil {
-		t.Fatal("explicit stage options overwritten")
-	}
+		for _, stage := range []struct{ got, want time.Duration }{{s.registration, time.Second}, {s.dns, 2 * time.Second}, {s.diagnose, 3 * time.Second}, {s.investigation, 5 * time.Second}} {
+			if stage.got != stage.want {
+				t.Errorf("stage deadline in %v, want %v", stage.got, stage.want)
+			}
+		}
+		req.Diagnose.DNS = DNSOptions{Class: "CH"}
+		req.Investigation.DNS = DNSOptions{CheckingDisabled: true}
+		if _, err := engine.Run(t.Context(), req); err != nil {
+			t.Fatal(err)
+		}
+		if s.diagnosisDNS.Class != "CH" || !s.investigationDNS.CheckingDisabled || s.diagnosisDNS.Resolvers != nil || s.investigationDNS.Resolvers != nil {
+			t.Fatal("explicit stage options overwritten")
+		}
+	})
 }
 
 func TestInvestigateDNSPrecedence(t *testing.T) {
@@ -826,21 +831,23 @@ func (blockingStageDiagnosis) Diagnose(ctx context.Context, _ string, _ Diagnose
 }
 
 func TestStageTimeoutCancelsDiagnosisIndependently(t *testing.T) {
-	stages := &stageFixture{}
-	engine := NewEngine(EngineOptions{Registration: blockingRegistrationFixture{}, DNS: stages, Diagnose: blockingStageDiagnosis{}, Investigation: stages})
-	defer engine.Close()
-	report, err := engine.Run(t.Context(), Request{
-		Operation: OperationInvestigate, Target: "example.test", Timeout: 2 * time.Second,
-		StageTimeouts: StageTimeouts{Registration: 10 * time.Millisecond, Diagnose: 10 * time.Millisecond},
-	})
-	if err != nil || report.Investigation == nil || stages.investigation <= 0 || len(report.Errors) != 2 {
-		t.Fatalf("investigation did not survive stage cancellation: %#v, %v", report, err)
-	}
-	for i, op := range []Operation{OperationRegistration, OperationDiagnose} {
-		if report.Errors[i].Operation != op || report.Errors[i].Kind != ErrorTimeout {
-			t.Errorf("expected %s timeout, got %#v", op, report.Errors[i])
+	synctest.Test(t, func(t *testing.T) {
+		stages := &stageFixture{}
+		engine := NewEngine(EngineOptions{Registration: blockingRegistrationFixture{}, DNS: stages, Diagnose: blockingStageDiagnosis{}, Investigation: stages})
+		defer engine.Close()
+		report, err := engine.Run(t.Context(), Request{
+			Operation: OperationInvestigate, Target: "example.test", Timeout: 2 * time.Second,
+			StageTimeouts: StageTimeouts{Registration: 10 * time.Millisecond, Diagnose: 10 * time.Millisecond},
+		})
+		if err != nil || report.Investigation == nil || stages.investigation <= 0 || len(report.Errors) != 2 {
+			t.Fatalf("investigation did not survive stage cancellation: %#v, %v", report, err)
 		}
-	}
+		for i, op := range []Operation{OperationRegistration, OperationDiagnose} {
+			if report.Errors[i].Operation != op || report.Errors[i].Kind != ErrorTimeout {
+				t.Errorf("expected %s timeout, got %#v", op, report.Errors[i])
+			}
+		}
+	})
 }
 
 func dnssecEngineFixture(t *testing.T) (RDAPSecureDNS, []DNSRecord) {

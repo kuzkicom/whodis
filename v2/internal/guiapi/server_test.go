@@ -248,8 +248,9 @@ func TestValidateRunParamsBoundsDesktopBatchesAndRetryIndexes(t *testing.T) {
 	}
 }
 
-func TestStoredResultsExpireAndStayWithinCountLimit(t *testing.T) {
-	server := NewServerWithEngine("test", fakeEngine{}, strings.NewReader(""), &bytes.Buffer{}, &bytes.Buffer{})
+func TestStoredResultsStayWithinCountLimit(t *testing.T) {
+	var output bytes.Buffer
+	server := NewServerWithEngine("test", fakeEngine{}, strings.NewReader(""), &output, &bytes.Buffer{})
 	batch := whodis.BatchReport{SchemaVersion: whodis.ReportSchemaVersion, Reports: []whodis.Report{{Operation: whodis.OperationRegistration}}}
 	var first string
 	for index := 0; index <= maximumStoredResults; index++ {
@@ -267,13 +268,12 @@ func TestStoredResultsExpireAndStayWithinCountLimit(t *testing.T) {
 	if _, ok := server.results[first]; ok {
 		t.Fatal("oldest stored result was not evicted")
 	}
-	oldest := server.resultIDs[0]
-	value := server.results[oldest]
-	value.storedAt = time.Now().Add(-storedResultTTL - time.Second)
-	server.results[oldest] = value
-	if _, ok := server.loadResult(oldest); ok {
-		t.Fatal("expired stored result remained available")
+	latest := server.resultIDs[len(server.resultIDs)-1]
+	result := server.buildRunResult(nil, latest, []string{"example.test"}, batch.Reports, false)
+	if len(result.EvictedTokens) != 1 || result.EvictedTokens[0] != first {
+		t.Fatalf("missing eviction notice: %v", result.EvictedTokens)
 	}
+	assertResultUnavailable(t, server, &output, first, "evicted")
 }
 
 func TestServerInputClosureCancelsActiveRuns(t *testing.T) {
@@ -364,7 +364,7 @@ func TestEngineRequestIDsAndOTXOrigin(t *testing.T) {
 			return whodis.BatchReport{}, nil
 		})
 		server := NewServerWithEngine("test", engine, nil, io.Discard, nil)
-		server.startRun(json.RawMessage(`"`+strings.Repeat("z", 256)+`"`), runParams{Targets: []string{"example.test"}, Operation: whodis.OperationInvestigate, Investigation: whodis.InvestigationOptions{OTXEndpoint: tc.endpoint}})
+		server.startRun(json.RawMessage(`"`+strings.Repeat("z", 256)+`"`), runParams{Targets: []string{"example.test"}, Operation: whodis.OperationInvestigate, Investigation: whodis.InvestigationOptions{OTXEndpoint: tc.endpoint, Enrichments: []string{"otx"}}})
 		server.group.Wait()
 		if req.ID == "" || len(req.ID) > 32 || req.Investigation.OTXToken != tc.key {
 			t.Errorf("unexpected engine ID or token for %q", tc.endpoint)

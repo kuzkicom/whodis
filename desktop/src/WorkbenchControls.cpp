@@ -1,5 +1,4 @@
 #include "WorkbenchControls.h"
-#include "Appearance.h"
 #include "EmbeddedResources.h"
 
 #include <algorithm>
@@ -610,6 +609,7 @@ WindowSession::WindowSession(nuski::EventLoop& loop, std::unique_ptr<Window> win
                              bool dark)
     : window_(std::move(window))
     , context_(systemFont(), themeFor(dark), &loop)
+    , systemDark_(dark)
 {
     if (!window_)
         throw std::runtime_error("Unable to create window");
@@ -622,6 +622,7 @@ WindowSession::WindowSession(nuski::EventLoop& loop, std::unique_ptr<Window> win
     presenter_ = nuski::gpu::createPresenter(window_->surfaceHandle(), policy, window_.get());
     if (!presenter_)
         throw std::runtime_error("Unable to create presenter");
+    context_.setThemeStyle(appearance_.style);
     context_.window = window_.get();
     context_.presenter = presenter_.get();
     const nuski::WeakRef weak(*this);
@@ -663,13 +664,25 @@ void WindowSession::input(const InputEvent& event)
 void WindowSession::platform(const PlatformEvent& event)
 {
     context_.dispatch(root_, event);
-    if (auto* theme = std::get_if<ThemeChangedEvent>(&event))
-        context_.theme = themeFor(theme->dark);
+    if (auto* theme = std::get_if<ThemeChangedEvent>(&event)) {
+        systemDark_ = theme->dark;
+        if (appearance_.scheme == Appearance::ColorScheme::System)
+            context_.setTheme(themeFor(systemDark_));
+    }
     if (auto* state = std::get_if<WindowStateEvent>(&event)) {
         minimized_ = state->minimized;
         if (minimized_)
             pending_ = false;
     }
+    requestFrame();
+}
+
+void WindowSession::setAppearance(const Appearance::Preferences& appearance)
+{
+    if (appearance_.scheme != appearance.scheme)
+        context_.setTheme(themeFor(appearance.isDark(systemDark_)));
+    context_.setThemeStyle(appearance.style);
+    appearance_ = appearance;
     requestFrame();
 }
 

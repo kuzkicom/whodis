@@ -2,6 +2,8 @@
 
 #include "ChildProcess.h"
 
+#include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstdlib>
 #include <filesystem>
@@ -144,6 +146,7 @@ EngineClient::EngineClient(nuski::EventLoop& loop) : loop_(loop) {}
 EngineClient::~EngineClient()
 {
     detachLifetime();
+    resetSession();
     cancelHandshake();
     connections_.clear();
     child_.reset();
@@ -359,10 +362,65 @@ void EngineClient::processResponse(const Object& message)
     } else {
         methods_.erase(id);
     }
-    if (reason)
+    const nuski::WeakRef guard(*this);
+    const auto generation = generation_;
+    auto invalidate = [&](const std::string& token, const std::string& message) {
+        if (auto timer = expiryTimers_.extract(token)) {
+            loop_.cancelTimer(timer.mapped());
+            resultUnavailable.emit(token, message);
+        }
+        return guard.alive() && generation == generation_;
+    };
+    if (reason) {
+        if (const auto* data = JsonUtil::getObject(*error, "data"))
+            if (!invalidate(JsonUtil::getStringOr(*data, "token"), *reason))
+                return;
         requestFailed.emit(id, method, *reason);
-    else
+    } else {
+        if (method == "run" && supports("result_expiry")) {
+            const auto& run = *JsonUtil::asObject(*result);
+            for (const auto& token : JsonUtil::getStringList(run, "evicted_tokens"))
+                if (!invalidate(token, "Result removed to make room for newer results. Run the lookup again to export or retry."))
+                    return;
+            rememberExpiry(run);
+        }
         responseReceived.emit(id, method, *result);
+    }
+}
+
+bool EngineClient::supports(std::string_view capability) const
+{
+    return protocolVersion_ >= 6 && std::ranges::find(capabilities_, capability) != capabilities_.end();
+}
+
+void EngineClient::resetSession()
+{
+    for (const auto& timer : expiryTimers_)
+        loop_.cancelTimer(timer.second);
+    expiryTimers_.clear();
+    limits_ = {};
+    capabilities_.clear();
+    protocolVersion_ = 0;
+}
+
+void EngineClient::rememberExpiry(const Object& result)
+{
+    const auto token = JsonUtil::getStringOr(result, "token");
+    const auto expires = JsonUtil::getInt64Or(result, "expires_at_ms");
+    if (token.empty() || expires <= 0)
+        return;
+    const auto now = std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::system_clock::now().time_since_epoch()).count();
+    const auto delay = std::clamp<std::int64_t>(expires - now, 0, std::numeric_limits<int>::max());
+    if (auto timer = expiryTimers_.extract(token))
+        loop_.cancelTimer(timer.mapped());
+    expiryTimers_[token] = loop_.addTimer(static_cast<int>(delay), false,
+        [weak = nuski::WeakRef(*this), token, generation = generation_] {
+            weak.invoke([&](EngineClient& self) {
+                if (self.generation_ == generation && self.expiryTimers_.erase(token))
+                    self.resultUnavailable.emit(token, "Result expired. Run the lookup again to export or retry.");
+            });
+        });
 }
 
 void EngineClient::processHello(const std::string& id, const Object& result)
@@ -374,6 +432,18 @@ void EngineClient::processHello(const std::string& id, const Object& result)
         return;
     }
     protocolVersion_ = version;
+    capabilities_ = JsonUtil::getStringList(result, "capabilities");
+    if (const auto* limits = JsonUtil::getObject(result, "limits"); version >= 6 && limits) {
+        const auto items = JsonUtil::getInt64Or(*limits, "max_batch_items");
+        const auto workers = JsonUtil::getInt64Or(*limits, "max_workers");
+        const auto initial = JsonUtil::getInt64Or(*limits, "default_workers");
+        if (items > 0 && items <= std::numeric_limits<int>::max())
+            limits_.maxBatchItems = static_cast<int>(items);
+        if (workers > 0 && workers <= std::numeric_limits<int>::max() && initial > 0 && initial <= workers) {
+            limits_.maxWorkers = static_cast<int>(workers);
+            limits_.defaultWorkers = static_cast<int>(initial);
+        }
+    }
     cancelHandshake();
     pruneRestartHistory();
     methods_.erase(id);
@@ -403,7 +473,7 @@ void EngineClient::processFinished(int exitCode, bool crashed)
 void EngineClient::stopEngine(std::string message, bool restart)
 {
     const auto generation = ++generation_;
-    protocolVersion_ = 0;
+    resetSession();
     cancelHandshake();
     connections_.clear();
     if (child_)

@@ -1,6 +1,6 @@
 # Whodis desktop application
 
-`whodis-gui` is a native C++20 workbench built with **Nuski v0.1.0**. It
+`whodis-gui` is a native C++20 workbench built with **Nuski v0.3.0**. It
 shares the Go lookup library with the `whodis` CLI and bundles a private
 `whodis-gui-engine` helper, so you can run it without installing the CLI.
 
@@ -8,6 +8,15 @@ Whodis uses native window icons and negotiates system title bars with the
 window manager. Keyboard navigation shows focus rings, and desktop menus
 keep submenus open as the pointer moves diagonally toward them. Raw responses,
 policy YAML, batch input, and Help code examples use a monospace font.
+
+Open **View → Appearance…** or press **Ctrl+K** and search for **Appearance**.
+Choose a color scheme (System, Light, or Dark), an interface style (Standard,
+Sculpted, Flat, Minimal, High contrast, or Desktop), a button style (Classic,
+Modern flat, Soft, Pill, Square, Outline, or Compact), and a density (Standard,
+Compact, or Comfortable). Changes appear immediately in the main window and
+all open Batch and Help windows. **Save** remembers your choices across
+restarts. **Cancel** or **Esc** undoes the preview. **Restore defaults** previews
+the system color scheme, Desktop interface, Compact buttons, and Standard density.
 
 The main window is a multi-tab investigation workbench with Back/Forward
 history (`Alt+Left`/`Alt+Right`), an inline DNS Query bar (record type chips,
@@ -20,6 +29,12 @@ Research, Related, DNS, Compare, Delegation, Services, Findings, Contacts, and
 Raw tabs. The separate streaming batch workspace also supports Investigate,
 live search and status filtering, retry-failed, and privacy-redacted CSV, TSV,
 or JSON exports.
+
+Open **Privacy preview** in either window to review the current settings.
+Choose an operation in the main window or change the batch mode. The panel
+shows configured services, possible contacts, opt-in providers, local storage
+and any restriction on saving a snapshot. It sends only operation settings
+to the local helper. You can close it or run a lookup at any time.
 
 Result and batch tables use wrapped, user-adjustable columns. Widths are saved
 independently for each view, and row heights adapt when a column changes. An
@@ -100,6 +115,17 @@ status/refresh/import actions, plus asynchronous progress notifications. All
 operations use `run`; the old registration-only bridge was removed. The helper
 is a private implementation detail rather than a second public command-line
 interface.
+
+New v6 helpers advertise `preview` and `result_expiry` in `hello.capabilities`.
+The optional `hello.limits` object supplies the batch size and worker bounds.
+Older v6 helpers and v5 sessions use the existing defaults of 1,000 targets,
+four workers and a 32-worker maximum. The preview is hidden when unsupported.
+
+Results stay available to the helper for up to 30 minutes. It can remove older
+results sooner when it reaches 20 entries or 64 MiB. The desktop uses
+`expires_at_ms` and `evicted_tokens` in run responses to disable export and retry
+when their data is gone. Already displayed rows remain visible. Run the lookup
+again if you need a fresh export.
 
 Full HTTP and HTTPS URLs are accepted by the desktop boundary and normalized to
 their hostname. Operation results use public Whodis report schema v6, which

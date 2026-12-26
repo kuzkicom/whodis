@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/netip"
 	"os"
@@ -33,6 +34,9 @@ var cloudFeeds = map[string]string{
 	"github":       "https://api.github.com/meta",
 	"digitalocean": "https://www.digitalocean.com/geo/google.csv",
 }
+
+// CloudRangeFeeds lists built-in feed names without reading local datasets.
+func CloudRangeFeeds() []string { return slices.Sorted(maps.Keys(cloudFeeds)) }
 
 type CloudRangeMatch struct {
 	Provider string       `json:"provider" yaml:"provider"`

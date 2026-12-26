@@ -23,7 +23,7 @@ void sendFrame(Object frame)
 
 // Echo real requests as progress. A test-only RPC schedules a frame and acknowledges
 // it after delivery, so tests can observe intermediate states without sleeps.
-int fakeEngine(int protocol)
+int fakeEngine(const char* protocol)
 {
     std::string line;
     while (std::getline(std::cin, line)) {
@@ -32,9 +32,14 @@ int fakeEngine(int protocol)
             return 1;
         const auto method = getStringOr(*request, "method");
         const auto& id = request->at("id");
-        if (method == "hello")
-            sendFrame({{"id", id}, {"result", Object{{"protocol_version", protocol}, {"engine_version", "test"}}}});
-        else if (method == "deliver") {
+        if (method == "hello") {
+            Object hello{{"protocol_version", std::atoi(protocol)}, {"engine_version", "test"}};
+            if (std::string_view(protocol) == "6-features") {
+                hello["capabilities"] = Array{"preview", "result_expiry"};
+                hello["limits"] = Object{{"max_batch_items", 2}, {"max_workers", 3}, {"default_workers", 2}};
+            }
+            sendFrame({{"id", id}, {"result", std::move(hello)}});
+        } else if (method == "deliver") {
             sendFrame(*getObject(*request, "params"));
             sendFrame({{"id", id}, {"result", Object{}}});
         } else
@@ -199,9 +204,37 @@ Object json(std::string_view text)
     return *object;
 }
 
+TEST_CASE("Batch preview uses negotiated limits and expiry leaves displayed rows intact")
+{
+    Scene s("6-features");
+    auto& workers = s.get<SpinBox>("batchJobs");
+    CHECK(workers.value() == 2);
+    workers.setValue(20);
+    CHECK(workers.value() == 3);
+    auto& targets = s.get<TextEdit>("batchTargets");
+    targets.setText("a.example\nb.example\nc.example");
+    s.click("batchStart");
+    CHECK(s.status().find("at most 2 targets") != std::string_view::npos);
+    s.click("batchPreview");
+    auto preview = s.request("preview");
+    CHECK(!preview.params.contains("targets"));
+    CHECK(getNumber(preview.params, "workers") == 3);
+    s.reply(preview, {{"summary", "Local preview"}});
+    CHECK(s.get<WrappedTextView>("previewDescription").text() == "Local preview");
+    auto run = s.start("a.example");
+    CHECK(!s.get<FlexBox>("privacyPreview").visible);
+    CHECK(getString(run.params, "operation") == getString(preview.params, "operation"));
+    s.reply(run, {{"items", Array{item("a.example", "Offline")}}, {"token", "short-lived"}, {"expires_at_ms", 1}});
+    REQUIRE(WhodisTest::waitUntil(s.loop, [&] { return s.status().find("expired") != std::string_view::npos; }, 3000));
+    CHECK(!s.get<Button>("batchRetry").states.enabled);
+    CHECK(!s.get<Button>("batchExport").states.enabled);
+    CHECK(s.cell(0) == "a.example");
+}
+
 TEST_CASE("batchUsesCurrentOptionsAndRefreshesSelectedReport and exports out of order")
 {
     Scene s;
+    CHECK(!s.get<Button>("batchPreview").visible);
     auto& mode = s.get<DynamicComboBox>("batchMode");
     REQUIRE(mode.selectByData("investigate"));
     s.options = json(R"({"timeout_ms":15000,"dns":{"globalping":true},"investigation":{"enrichments":["otx"]}})");
@@ -631,7 +664,7 @@ TEST_CASE("protocol 5 gates privacy and export errors leave files intact")
 int main(int, char** argv)
 {
     if (auto* version = std::getenv("WHODIS_BATCH_TEST_ENGINE"))
-        return fakeEngine(std::atoi(version));
+        return fakeEngine(version);
     selfPath = std::filesystem::absolute(argv[0]);
     return WhodisTest::runAllTests();
 }

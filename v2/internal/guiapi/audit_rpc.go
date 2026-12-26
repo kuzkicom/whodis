@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"slices"
@@ -122,7 +123,7 @@ func (server *Server) handleSnapshotSave(id json.RawMessage, payload json.RawMes
 	}
 	stored, ok := server.loadResult(params.Token)
 	if !ok || stored.reportBatch == nil {
-		server.writeError(id, -32602, "unknown or expired result token", nil)
+		server.resultUnavailable(id, params.Token)
 		return
 	}
 	if len(stored.requests) == 0 || len(stored.requests) != len(stored.reportBatch.Reports) {
@@ -301,12 +302,14 @@ func (server *Server) replaySnapshot(ctx context.Context, before audit.Snapshot,
 	if err != nil {
 		return audit.Snapshot{}, err
 	}
-	batch, err := runner.RunBatch(ctx, whodis.BatchRequest{Requests: requests, Workers: 4})
+	batch, err := runner.RunBatch(ctx, whodis.BatchRequest{Requests: requests, Workers: whodis.DefaultBatchWorkers})
 	if err != nil {
 		return audit.Snapshot{}, err
 	}
 	return audit.NewSnapshot(requests, batch, audit.GeneratorInfo{Name: "whodis-gui-engine", Version: server.version}, "")
 }
+
+var errResultUnavailable = errors.New("result unavailable")
 
 func (server *Server) handleCheckRun(id json.RawMessage, payload json.RawMessage, store *audit.FileStore) {
 	var params checkRunParams
@@ -319,6 +322,10 @@ func (server *Server) handleCheckRun(id json.RawMessage, payload json.RawMessage
 		return
 	}
 	batch, current, err := server.checkInput(params, store)
+	if errors.Is(err, errResultUnavailable) {
+		server.resultUnavailable(id, params.Token)
+		return
+	}
 	if err != nil {
 		server.writeError(id, -32602, err.Error(), nil)
 		return
@@ -356,7 +363,7 @@ func (server *Server) checkInput(params checkRunParams, store *audit.FileStore) 
 	}
 	stored, ok := server.loadResult(params.Token)
 	if !ok || stored.reportBatch == nil {
-		return whodis.BatchReport{}, nil, fmt.Errorf("unknown or expired result token")
+		return whodis.BatchReport{}, nil, errResultUnavailable
 	}
 	if params.Against == "" {
 		return *stored.reportBatch, nil, nil

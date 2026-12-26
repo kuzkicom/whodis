@@ -8,6 +8,7 @@
 #include <nuski/ui/rich_controls.h>
 
 class EngineClient;
+class PrivacyPreview;
 
 class BatchWindow final : public nuski::ui::FlexBox {
 public:
@@ -22,6 +23,7 @@ public:
     void setOpenFilePicker(FilePicker picker) { openFile_ = std::move(picker); }
     void setSaveFilePicker(FilePicker picker) { saveFile_ = std::move(picker); }
 
+    void refreshPreview();
     void importTargets();
     void startLookup();
     void retryFailed();
@@ -45,7 +47,8 @@ private:
     void requestFrame();
     void warning(const std::string& title, const std::string& message);
     std::string pickFile(bool save);
-    Object lookupOptions() const;
+    Object lookupOptions(const std::string& mode) const;
+    void applyEngineLimits();
     void run(const Strings& targets);
     void handleItem(const Object& notification);
     void handleProgress(const Object& payload);
@@ -64,6 +67,9 @@ private:
     Options currentOptions_;
     FilePicker openFile_, saveFile_;
     nuski::ui::Button *import_, *start_, *cancel_, *retry_, *export_;
+    PrivacyPreview* preview_ = nullptr;
+    nuski::ui::Button* previewButton_;
+    int maxTargets_ = 0;
     DynamicComboBox *mode_, *statusFilter_;
     nuski::ui::SpinBox* workers_;
     nuski::ui::CheckBox* privacyRedact_;

@@ -10,11 +10,9 @@ import (
 	"fmt"
 	"io"
 	"net"
-	"net/netip"
 	"net/url"
 	"os"
 	"path/filepath"
-	"regexp"
 	"strings"
 	"time"
 	"unicode"
@@ -46,221 +44,6 @@ type BundleManifest struct {
 type evidenceBundleFile struct {
 	path string
 	data []byte
-}
-
-var (
-	bundleEmailPattern = regexp.MustCompile(`(?i)\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b`)
-	bundlePhonePattern = regexp.MustCompile(`(^\+[0-9][0-9 ()./-]{6,}[0-9]$)|(^[0-9]{3}[ .-][0-9]{3}[ .-][0-9]{4}$)`)
-)
-
-// RedactReport returns a privacy-redacted copy of report. Contact email,
-// telephone, and postal-address fields are removed, raw registration sources
-// are stripped, and private or local resolver endpoints are replaced while
-// technical records and findings are preserved.
-func RedactReport(report Report) Report {
-	redacted := cloneReportForRedaction(report)
-	if redacted.Registration != nil {
-		redactRegistrationResult(redacted.Registration)
-	}
-	redactReportDNS(redacted.DNS)
-	if redacted.Diagnosis != nil {
-		redactReportDNS(redacted.Diagnosis.DNS)
-		redactReportDNS(redacted.Diagnosis.Delegation)
-	}
-	redactFindingEvidence(redacted.Findings)
-	if redacted.Diagnosis != nil {
-		redactFindingEvidence(redacted.Diagnosis.Findings)
-	}
-	if redacted.Investigation != nil {
-		redactFindingEvidence(redacted.Investigation.Findings)
-		redactSecurityTXT(redacted.Investigation.SecurityTxt)
-	}
-	return redacted
-}
-
-// RedactBatchReport returns a privacy-redacted copy of batch without altering
-// the input reports.
-func RedactBatchReport(batch BatchReport) BatchReport {
-	redacted := BatchReport{SchemaVersion: batch.SchemaVersion, Reports: make([]Report, len(batch.Reports))}
-	for index, report := range batch.Reports {
-		redacted.Reports[index] = RedactReport(report)
-	}
-	return redacted
-}
-
-func cloneReportForRedaction(report Report) Report {
-	payload, err := json.Marshal(report)
-	if err != nil {
-		return report
-	}
-	var clone Report
-	if err := json.Unmarshal(payload, &clone); err != nil {
-		return report
-	}
-	return clone
-}
-
-func redactRegistrationResult(result *RegistrationResult) {
-	redactRouteDecision(&result.Route)
-	if result.FallbackFrom != nil {
-		redactRouteDecision(result.FallbackFrom)
-	}
-	for index := range result.Sources {
-		result.Sources[index].Raw = ""
-		result.Sources[index].Port43 = ""
-		if privateOrLocalEndpoint(result.Sources[index].Endpoint) {
-			result.Sources[index].Endpoint = "[redacted]"
-		}
-	}
-	redactEntities(result.Object.Entities)
-	redactExtraContactFields(result.Object.Extras)
-}
-
-func redactRouteDecision(route *RouteDecision) {
-	if route == nil {
-		return
-	}
-	if privateOrLocalEndpoint(route.Endpoint) {
-		route.Endpoint = "[redacted]"
-	}
-	for index := range route.Alternates {
-		if privateOrLocalEndpoint(route.Alternates[index]) {
-			route.Alternates[index] = "[redacted]"
-		}
-	}
-}
-
-func redactEntities(entities []Entity) {
-	for index := range entities {
-		entities[index].Email = ""
-		entities[index].Phone = ""
-		entities[index].Address = nil
-		redactEntities(entities[index].Entities)
-	}
-}
-
-func redactExtraContactFields(extras map[string][]string) {
-	for rawKey, values := range extras {
-		key := strings.ToLower(rawKey)
-		contactKey := strings.Contains(key, "email") || strings.Contains(key, "mail") || strings.Contains(key, "phone") ||
-			strings.Contains(key, "tel") || strings.Contains(key, "fax") || strings.Contains(key, "address") ||
-			strings.Contains(key, "postal") || strings.Contains(key, "street")
-		kept := make([]string, 0, len(values))
-		for _, value := range values {
-			if !contactKey && !contactValueIsPrivate(value) {
-				kept = append(kept, value)
-			}
-		}
-		if len(kept) == 0 {
-			delete(extras, rawKey)
-		} else {
-			extras[rawKey] = kept
-		}
-	}
-}
-
-func contactValueIsPrivate(value string) bool {
-	value = strings.TrimSpace(value)
-	if value == "" {
-		return false
-	}
-	lower := strings.ToLower(value)
-	if strings.HasPrefix(lower, "mailto:") || strings.HasPrefix(lower, "tel:") {
-		return true
-	}
-	if bundleEmailPattern.MatchString(value) {
-		return true
-	}
-	if strings.Contains(lower, "://") {
-		return false
-	}
-	return bundlePhonePattern.MatchString(value)
-}
-
-func redactReportDNS(result *DNSOperationResult) {
-	if result == nil {
-		return
-	}
-	for index := range result.Messages {
-		result.Messages[index].Raw = nil
-		if privateOrLocalEndpoint(result.Messages[index].Resolver) {
-			result.Messages[index].Resolver = "[redacted]"
-		}
-		if privateOrLocalEndpoint(result.Messages[index].Server) {
-			result.Messages[index].Server = "[redacted]"
-		}
-	}
-	for index := range result.Differences {
-		if privateOrLocalEndpoint(result.Differences[index].Resolver) {
-			result.Differences[index].Resolver = "[redacted]"
-		}
-	}
-	for index := range result.ConsensusGroups {
-		for resolverIndex := range result.ConsensusGroups[index].Resolvers {
-			if privateOrLocalEndpoint(result.ConsensusGroups[index].Resolvers[resolverIndex]) {
-				result.ConsensusGroups[index].Resolvers[resolverIndex] = "[redacted]"
-			}
-		}
-	}
-	for index := range result.Trace {
-		if privateOrLocalEndpoint(result.Trace[index].Server) {
-			result.Trace[index].Server = "[redacted]"
-		}
-	}
-	for index := range result.Remote {
-		result.Remote[index].Raw = ""
-		if privateOrLocalEndpoint(result.Remote[index].Resolver) {
-			result.Remote[index].Resolver = "[redacted]"
-		}
-	}
-}
-
-func redactFindingEvidence(findings []Finding) {
-	for findingIndex := range findings {
-		for key, value := range findings[findingIndex].Evidence {
-			if contactValueIsPrivate(value) {
-				findings[findingIndex].Evidence[key] = ""
-			}
-		}
-	}
-}
-
-func redactSecurityTXT(profile *SecurityTxtProfile) {
-	if profile == nil {
-		return
-	}
-	kept := profile.Contact[:0]
-	for _, contact := range profile.Contact {
-		if !contactValueIsPrivate(contact) {
-			kept = append(kept, contact)
-		}
-	}
-	if len(kept) == 0 {
-		profile.Contact = nil
-	} else {
-		profile.Contact = append([]string(nil), kept...)
-	}
-}
-
-func privateOrLocalEndpoint(value string) bool {
-	host := endpointHost(value)
-	if host == "" {
-		return false
-	}
-	lower := strings.ToLower(strings.TrimSuffix(host, "."))
-	if lower == "localhost" || strings.HasSuffix(lower, ".localhost") || strings.HasSuffix(lower, ".local") ||
-		strings.HasSuffix(lower, ".internal") || strings.HasSuffix(lower, ".lan") || strings.HasSuffix(lower, ".home.arpa") {
-		return true
-	}
-	address, err := netip.ParseAddr(lower)
-	if err != nil {
-		return false
-	}
-	address = address.Unmap()
-	if address.Is4() && netip.MustParsePrefix("100.64.0.0/10").Contains(address) {
-		return true
-	}
-	return address.IsPrivate() || address.IsLoopback() || address.IsLinkLocalUnicast() || address.IsLinkLocalMulticast() || address.IsUnspecified()
 }
 
 func endpointHost(value string) string {
@@ -296,7 +79,11 @@ func WriteEvidenceBundle(destination string, batch BatchReport, opts BundleOptio
 	}
 	bundleBatch := batch
 	if opts.Redact {
-		bundleBatch = RedactBatchReport(batch)
+		var err error
+		bundleBatch, err = RedactForExport(batch, RedactionOptions{})
+		if err != nil {
+			return BundleManifest{}, err
+		}
 	}
 	files, err := evidenceFiles(bundleBatch, batch, opts.Redact)
 	if err != nil {

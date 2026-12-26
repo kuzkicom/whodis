@@ -15,3 +15,7 @@ whodis investigate example.com
 ```
 
 The native desktop buttons run the same engine as these commands. Partial results are intentional: one unavailable registry or probe does not erase evidence collected elsewhere.
+
+## Desktop appearance
+
+Open **View → Appearance…** or press **Ctrl+K** and search for **Appearance**. Choose a color scheme, interface style, button style, and density. The preview updates all open windows. Choose **Save** to keep the changes, **Cancel** to undo them, or **Restore defaults** to preview the original settings.

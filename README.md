@@ -29,7 +29,7 @@
   <a href="https://github.com/masterhej/whodis/releases/latest">Download</a> ·
   <a href="#install">Install</a> ·
   <a href="#quick-start">Quick start</a> ·
-  <a href="#whats-new-in-v27">What's new</a> ·
+  <a href="#whats-new-in-v28">What's new</a> ·
   <a href="#native-desktop-workbench">Desktop app</a> ·
   <a href="#go-sdk-and-report-schema">Go SDK</a> ·
   <a href="https://github.com/masterhej/whodis/issues">Issues</a>
@@ -69,28 +69,23 @@ need the whole story.
 - **[Compact 14-second in-repo demo](docs/media/whodis-demo-14s.mp4)** —
   [video provenance and music license](docs/media/whodis-demo-14s.md).
 
-## What's new in v2.7
+## What's new in v2.8
 
-Whodis v2.7.0 replaces Qt 6 with **Nuski v0.1.0** for the native C++20
-desktop workbench. Nuski links statically, so packages need no Qt runtime
-DLLs or plugins. GPU rendering uses Vulkan on Linux, Metal on macOS, and
-D3D12 on Windows, with automatic software fallback. Run
-`whodis-gui --headless-audit` to check UI startup without a display.
+- **Preview a lookup** with [`--dry-run`](#preview-a-lookup) or **Privacy preview**
+  in the desktop app. See which services a lookup could contact, what it
+  could write locally, and whether you can save a snapshot.
+- **Choose your desktop appearance** in **View → Appearance…**. The Nuski
+  v0.3.0 workbench defaults to the Desktop interface, Compact buttons,
+  Standard density, and your system color scheme.
+- **Share results** with consistent redaction across the CLI, bundles, and
+  desktop exports. Desktop results remain readable after the export cache
+  expires.
+- **Install on Arch or Artix** with prebuilt desktop packages for x86_64
+  and aarch64 from the [release page](https://github.com/masterhej/whodis/releases/latest).
 
-- **Workbench chrome** pairs native window icons and negotiated system title
-  bars with tactile controls and framed modal dialogs. Focus rings appear
-  during keyboard navigation and hide on pointer clicks.
-- **Native desktop menus** show right-aligned shortcuts. Submenu corridors
-  keep menus open as you move the pointer diagonally into a submenu.
-- **Monospace text** keeps raw responses, policy YAML, batch input, and Help
-  code examples aligned.
-- **WHOIS and networking** now preserve registry data when a WHOIS referral
-  fails, extract registrar and organization abuse contacts as structured
-  entities, and filter public NAT64 addresses from dual-stack selection.
-
-The [v2.6 release](https://github.com/masterhej/whodis/releases/tag/v2.6.0)
-introduced Report Schema v6, Desktop Engine Protocol v6, DNSSEC denial proofs,
-expanded diagnostics, offline pivots, evidence bundles, and multi-tab workflows.
+The [v2.7 release](https://github.com/masterhej/whodis/releases/tag/v2.7.0)
+introduced the native Nuski workbench. Whodis v2.8 retains Report Schema v6
+and Desktop Engine Protocol v6 with v5 fallback.
 
 ## One target. The answer you need
 
@@ -179,6 +174,10 @@ separately packaged native desktop application exposes the same engine
 through a multi-tab workbench with an inline DNS Query strip, `Ctrl+K` Command
 Palette, Side-by-Side Tab Comparison, Snapshots/Diff/Policy Check dialogs, and
 a streaming Batch Lookup window.
+
+Use **View → Appearance…** to preview Nuski v0.3.0 interface styles, button
+styles, color schemes, and density across your open windows. **Save** keeps
+the settings for your next session. **Esc** cancels the preview.
 
 All seven desktop screenshots show the native Nuski workbench in Whodis v2.7.0,
 captured on 2026-12-20 in dark mode at 2× scale. They use synthetic
@@ -285,7 +284,7 @@ Download `whodis-gui` from the
 - **Arch and Artix Linux** users can download a prebuilt
   `whodis-gui-<pkgver>-1-<arch>.pkg.tar.zst` for `x86_64` or `aarch64`.
   The package has no systemd dependency. From the download directory, run
-  `sudo pacman -U ./whodis-gui-2.7.0-1-x86_64.pkg.tar.zst` with the filename
+  `sudo pacman -U ./whodis-gui-2.8.0-1-x86_64.pkg.tar.zst` with the filename
   you downloaded.
 - **Windows:** use the per-user NSIS setup executable or portable ZIP (`amd64` / `arm64`).
 - **macOS:** open the universal DMG (`x86_64` + Apple Silicon `arm64`) and drag
@@ -477,6 +476,29 @@ silently discarded. Whodis deliberately separates a network owner such as
 Amazon from a managed hosting provider, and does not call a lone `autodiscover`
 record Microsoft 365 or cPanel.
 
+### Preview a lookup
+
+Add `--dry-run` to a registration, inspect, DNS, diagnose, or investigate
+command to see which services could receive data and which files a real run
+could write. The preview uses your saved defaults and command-line overrides.
+
+```bash
+whodis inspect example.com --dry-run --save
+whodis investigate example.com --dry-run --enrich ct --cloud-ranges --json
+```
+
+Whodis reads the supplied targets and settings. It skips lookups, credential
+loading, resume-file access, cache updates and output writes. The target count
+includes every supplied input, even rows a resumed run might skip. Public
+endpoint hostnames can appear in the plan. Use `--redact` to hide them.
+The preview lists possible contacts because registry referrals, DNS delegation
+and redirects depend on live responses.
+
+The plan goes to standard output even with `--output`. Use `--json` or
+`--ndjson` for one JSON object, or `--yaml` for YAML. Other output modes show
+text. The desktop **Privacy preview** opens the same explanation in the main
+and batch windows without submitting targets.
+
 ### Opt-in Cloud/CDN IP ranges & external enrichers
 
 Whodis never downloads IP range lists or contacts third-party enrichment APIs
@@ -486,7 +508,8 @@ in the background:
   files manually with `whodis data status`, `whodis data refresh`, and
   `whodis data import <file> --provider <name>` (or in the desktop **Advanced**
   dialog), then opt in per lookup with `--cloud-ranges` (or the desktop
-  checkbox).
+  checkbox). A lookup reads the cache even if it is stale. Only an explicit
+  refresh downloads new ranges.
 - **Manual research links:** Generated completely locally for AlienVault OTX,
   VirusTotal, BuiltWith, urlscan.io, crt.sh, the Wayback Machine, Shodan, and
   Censys (`--research-links all` adds Wappalyzer, Netcraft, GreyNoise,
@@ -524,12 +547,20 @@ hostnames. They do not establish ownership or affiliation.
   whodis investigate example.com --redact --json -o shareable.json
   ```
 
+The CLI, bundles and desktop share one redaction policy. It removes raw
+responses, contact fields, private resolver endpoints, URL credentials and
+query strings. Desktop privacy exports also omit free-form registry extras
+and resolver identities. Review remaining public names, records and findings
+before sharing. Redaction applies to newly written output, including new
+resume entries. Existing entries stay unchanged.
+
 ## Snapshots, change detection, and policy checks
 
 Eligible local observations can be saved as snapshots. Dedicated API-token and
 TSIG-secret fields, raw DNS packets, request IDs, and timings are removed before
-storage. Local investigation reports can be saved; runs using third-party
-enrichment cannot. Both the CLI and desktop **Tools → Snapshots, Diff & Policy
+storage. Snapshot eligibility excludes transfers, remote or path diagnoses,
+Globalping, and third-party enrichment. Preview shows the reason when a run
+is ineligible. The CLI and desktop **Tools → Snapshots, Diff & Policy
 Check** share the same local snapshot store:
 
 ```bash
@@ -646,7 +677,7 @@ whodis get <fields> <target...>
 
 Add `-f dashboard|tree|geekboys|plain|json|yaml|csv|ndjson|markdown|raw` to
 select output (the equivalent long shortcuts also work). Add `-F <dot.paths>`,
-`--why`, `--bundle <dir|zip>`, `--redact`, `--cloud-ranges`, or
+`--why`, `--bundle <dir|zip>`, `--dry-run`, `--redact`, `--cloud-ranges`, or
 `--enrich rpki,ct,otx` where supported. `whodis help dns`, `whodis help
 diagnose`, `whodis help investigate`, and `whodis help advanced` document
 operation-specific controls. The older `scan` and `axfr` spellings remain
@@ -714,6 +745,12 @@ Enrichment providers are interfaces for embedding and deterministic tests.
 nested diagnostic probes for long-lived or multi-tenant integrations. Engine
 instances share the immutable compiled web fingerprint catalog and pooled DNS
 transports.
+
+SDK callers can inspect `request.Permissions()` before running a request and
+use `audit.ValidateSnapshotRequest(request)` to check replay eligibility.
+`whodis.RedactForExport(report, whodis.RedactionOptions{})` returns a detached
+copy and an error if the report cannot be copied. The original `RedactReport`
+and `RedactBatchReport` helpers return a zero value on copy failure.
 
 The native GUI's private newline-delimited JSON-RPC protocol is **version 6**
 (with v5 negotiation fallback) and carries schema-v6 reports through the same

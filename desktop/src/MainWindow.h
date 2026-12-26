@@ -5,9 +5,11 @@
 #include "EngineClient.h"
 #include "HelpDialog.h"
 
+class PrivacyPreview;
+
 class MainWindow final : public nuski::ui::FlexBox {
 public:
-    explicit MainWindow(nuski::EventLoop& loop, bool headlessWindows = false, bool autoStart = true);
+    explicit MainWindow(WindowSession& session, bool headlessWindows = false, bool autoStart = true);
     ~MainWindow() override;
 
     EngineClient& engine() { return engine_; }
@@ -50,6 +52,8 @@ private:
     void parsed(const Object&);
     void setDNSTypes(bool ip);
     bool applyDNSOptions(Object&);
+    Object operationOptions(const std::string& operation);
+    void refreshPreviews();
     void startOperation(std::string operation, std::string target = {});
     void confirmTransfer();
     void handleResponse(const std::string&, const std::string&, const JsonUtil::Value&);
@@ -58,6 +62,8 @@ private:
     void finishRaw(const std::string&, const Object&, const std::string& error = {});
     void openBatch();
     void openHelp();
+    void openAppearance();
+    void applyAppearance(const Appearance::Preferences&);
     void openPalette();
     void openAudit();
     void compareTabs();
@@ -67,6 +73,7 @@ private:
     void message(std::string title, std::string body);
     void saveError(const std::string&);
 
+    WindowSession& session_;
     nuski::EventLoop& loop_;
     bool headlessWindows_;
     EngineClient engine_;
@@ -79,6 +86,8 @@ private:
     nuski::ui::ActionRegistry actions_;
     std::map<std::string, Button*> toolbar_;
     nuski::ui::LineEdit *target_, *customTypes_;
+    PrivacyPreview* preview_;
+    Button* previewButton_;
     Button *lookup_, *inspect_, *dns_, *diagnose_, *investigate_, *batch_, *cancel_, *runDNS_;
     nuski::ui::ProgressBar* progress_;
     nuski::ui::FlexBox *dnsBar_, *banner_;

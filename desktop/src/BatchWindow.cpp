@@ -1,11 +1,13 @@
 #include "BatchWindow.h"
 
 #include "EngineClient.h"
+#include "PrivacyPreview.h"
 #include "SettingsStore.h"
 
 #include <algorithm>
 #include <cmath>
 #include <fstream>
+#include <limits>
 
 #include <nuski/core/fs.h>
 
@@ -13,7 +15,6 @@ using namespace JsonUtil;
 using namespace nuski::ui;
 
 namespace {
-constexpr int maximumTargets = 1000;
 constexpr auto geometryKey = "batch/geometry";
 using Model = BatchTableModel;
 
@@ -64,7 +65,7 @@ std::vector<int> retryableRows(const Model& model)
 int batchNumber(const Object& object, std::string_view key)
 {
     const double number = getNumberOr(object, key, -1);
-    return number >= 0 && number <= maximumTargets && std::trunc(number) == number
+    return number >= 0 && number <= std::numeric_limits<int>::max() && std::trunc(number) == number
         ? static_cast<int>(number) : -1;
 }
 
@@ -122,10 +123,16 @@ BatchWindow::BatchWindow(EngineClient* engine, Options currentOptions, Array lin
     semanticId = "batchWindow";
     accessibleName = "Whodis Batch Lookup";
     buildToolbar();
+    if (engine) {
+        preview_ = &emplace<PrivacyPreview>(*engine,
+            [this](std::string) { return lookupOptions(mode_->currentData()); }, false);
+    }
     buildBody();
     setInvestigationLinkProviders(linkProviders);
-    if (engine)
+    if (engine) {
         connectEngine(*engine);
+        applyEngineLimits();
+    }
     updateControls();
 }
 
@@ -176,7 +183,8 @@ void BatchWindow::buildToolbar()
     mode_->setOptions({"Registration", "DNS Inventory", "DNS Compare", "Diagnose", "Investigate"},
                       {"registration", "dns.inventory", "dns.compare", "diagnose", "investigate"});
     bar.emplace<Label>("Jobs");
-    workers_ = &bar.emplace<SpinBox>(1, 32, 4);
+    const EngineClient::Limits defaults;
+    workers_ = &bar.emplace<SpinBox>(1, defaults.maxWorkers, defaults.defaultWorkers);
     workers_->semanticId = "batchJobs";
     workers_->accessibleName = "Jobs";
     workers_->preferred.width = 100;
@@ -185,6 +193,11 @@ void BatchWindow::buildToolbar()
     cancel_ = button("batchCancel", "Cancel", &BatchWindow::cancelLookup, ButtonVariant::Danger);
     retry_ = button("batchRetry", "Retry Failed", &BatchWindow::retryFailed);
     export_ = button("batchExport", "Export…", &BatchWindow::exportResults);
+    previewButton_ = button("batchPreview", "Privacy preview", [](BatchWindow& self) {
+        if (self.preview_)
+            self.preview_->toggle();
+    }, ButtonVariant::Ghost);
+    keep(mode_->changed.connect(weak, [](BatchWindow& self, std::size_t) { self.refreshPreview(); }));
 
     auto& search = bar.emplace<LineEdit>();
     search.semanticId = "batchSearch";
@@ -264,12 +277,32 @@ void BatchWindow::buildBody()
     }));
 }
 
+void BatchWindow::refreshPreview()
+{
+    if (preview_)
+        preview_->refresh();
+}
+
+void BatchWindow::applyEngineLimits()
+{
+    engine_.invoke([&](EngineClient& engine) {
+        if (!engine.isReady())
+            return;
+        const auto& limits = engine.limits();
+        workers_->setRange(1, limits.maxWorkers);
+        if (!maxTargets_)
+            workers_->setValue(limits.defaultWorkers);
+        maxTargets_ = limits.maxBatchItems;
+    });
+}
+
 void BatchWindow::connectEngine(EngineClient& engine)
 {
     engine_ = nuski::WeakRef(engine);
     const nuski::WeakRef weak(*this);
     keep(engine.engineReady.connect(weak, [](BatchWindow& self, const std::string& version, int, const Array& providers) {
         self.setInvestigationLinkProviders(providers);
+        self.applyEngineLimits();
         self.updateControls();
         if (self.status_->segmentText("message").empty())
             self.status("Engine " + version + " ready");
@@ -281,6 +314,16 @@ void BatchWindow::connectEngine(EngineClient& engine)
             self.finishLookup(self.cancelRequested_, message);
         self.updateControls();
         self.status(message);
+    }));
+    keep(engine.resultUnavailable.connect(weak, [](BatchWindow& self, const std::string& token,
+                                                   const std::string& reason) {
+        if (self.token_ != token)
+            return;
+        self.token_.clear();
+        self.pendingRawRequests_.clear();
+        self.updateControls();
+        if (self.activeRequest_.empty())
+            self.status(reason);
     }));
     keep(engine.responseReceived.connect(weak, &BatchWindow::handleResponse));
     keep(engine.requestFailed.connect(weak, &BatchWindow::handleFailure));
@@ -303,8 +346,13 @@ void BatchWindow::status(std::string message)
 void BatchWindow::updateControls()
 {
     int protocol = 0;
-    engine_.invoke([&](EngineClient& engine) { protocol = engine.protocolVersion(); });
+    previewButton_->visible = false;
+    engine_.invoke([&](EngineClient& engine) {
+        protocol = engine.protocolVersion();
+        previewButton_->visible = engine.supports("preview");
+    });
     const bool busy = !activeRequest_.empty();
+    previewButton_->states.enabled = !busy;
     start_->visible = !busy;
     start_->states.enabled = !busy && protocol != 0;
     cancel_->visible = progress_->visible = busy;
@@ -361,14 +409,14 @@ void BatchWindow::refreshTable(bool preserveScroll)
     requestFrame();
 }
 
-Object BatchWindow::lookupOptions() const
+Object BatchWindow::lookupOptions(const std::string& mode) const
 {
     Object params = currentOptions_ ? currentOptions_() : Object{};
-    if (resultMode_ != "investigate")
+    if (mode != "investigate")
         params.erase("investigation");
     else if (getNumber(params, "timeout_ms") == 15000)
         params["timeout_ms"] = 30000;
-    params["operation"] = resultMode_;
+    params["operation"] = mode;
     params["workers"] = static_cast<int>(workers_->value());
     return params;
 }
@@ -383,8 +431,9 @@ void BatchWindow::startLookup()
         status("Add at least one target.");
         return;
     }
-    if (targets.size() > maximumTargets) {
-        status("Desktop batches support at most 1000 targets. Use the CLI streaming formats for larger jobs.");
+    if (targets.size() > static_cast<std::size_t>(maxTargets_)) {
+        status("Desktop batches support at most " + std::to_string(maxTargets_) +
+               " targets. Use the CLI streaming formats for larger jobs.");
         return;
     }
     resultMode_ = mode_->currentData();
@@ -418,7 +467,9 @@ void BatchWindow::run(const Strings& targets)
     setSorting(false);
     refreshTable(false);
 
-    auto params = lookupOptions();
+    if (preview_)
+        preview_->hide();
+    auto params = lookupOptions(resultMode_);
     params["targets"] = makeStringArray(targets);
     const auto count = std::to_string(total_);
     if (activeReplaceIndices_.empty()) {

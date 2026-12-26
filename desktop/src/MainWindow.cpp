@@ -1,9 +1,11 @@
 #include "MainWindow.h"
 
 #include "Appearance.h"
+#include "AppearanceDialog.h"
 #include "CommandPaletteDialog.h"
 #include "CompareDialog.h"
 #include "ExternalLinks.h"
+#include "PrivacyPreview.h"
 #include "SettingsStore.h"
 #include "SnapshotAuditDialog.h"
 
@@ -151,7 +153,8 @@ MainWindowHost::MainWindowHost(nuski::EventLoop& loop, bool headless, bool autoS
     : session_(headless ? WindowSession::createHeadless(loop, mainConfig())
                         : WindowSession::createNative(loop, mainConfig(), WindowSession::Policy::HybridAuto))
 {
-    view_ = &session_->root().emplace<MainWindow>(loop, headless, autoStart);
+    session_->setAppearance(AppearanceDialog::loadPreferences());
+    view_ = &session_->root().emplace<MainWindow>(*session_, headless, autoStart);
     ExternalLinks::setDefaultHostContext({&session_->root(), &session_->context()});
     session_->onClose = [weak = nuski::WeakRef(*this), &loop] {
         weak.invoke(&MainWindowHost::close);
@@ -191,6 +194,7 @@ struct MainWindow::Tab {
     struct Entry {
         std::string target, operation, token, rawRequest;
         Object item;
+        std::string unavailableReason;
     };
     ResultWidget* result;
     std::string target, operation, request;
@@ -201,8 +205,9 @@ struct MainWindow::Tab {
     bool expanded = false, dnssec = false, ip = false;
 };
 
-MainWindow::MainWindow(nuski::EventLoop& loop, bool headlessWindows, bool autoStart)
-    : FlexBox(Direction::Column, 4, 4), loop_(loop), headlessWindows_(headlessWindows), engine_(loop)
+MainWindow::MainWindow(WindowSession& session, bool headlessWindows, bool autoStart)
+    : FlexBox(Direction::Column, 4, 4), session_(session), loop_(*session.context().loop)
+    , headlessWindows_(headlessWindows), engine_(loop_)
 {
     semanticId = "mainWindow";
     accessibleName = "Whodis";
@@ -215,6 +220,12 @@ MainWindow::MainWindow(nuski::EventLoop& loop, bool headlessWindows, bool autoSt
     buildQuery();
     buildDNS();
     buildWarning();
+    preview_ = &emplace<PrivacyPreview>(engine_, [this](std::string op) { return operationOptions(op); }, true);
+    auto refresh = [](MainWindow& self, const auto&...) { self.preview_->refresh(); };
+    keep(resolver_->changed.connect(nuski::WeakRef(*this), refresh));
+    keep(customTypes_->changed.connect(nuski::WeakRef(*this), refresh));
+    for (auto* chip : chips_)
+        keep(chip->clicked.connect(nuski::WeakRef(*this), refresh));
     tabs_ = &emplace<ClosableTabBar>();
     tabs_->semanticId = "investigationTabs";
     pages_ = &emplace<StackBox>();
@@ -300,6 +311,8 @@ void MainWindow::buildMenus()
     add("back", "Back", [this] { navigate(-1); }, Key::Left, "Alt+Left", ModAlt);
     add("forward", "Forward", [this] { navigate(1); }, Key::Right, "Alt+Right", ModAlt);
     menu("Edit");
+    add("appearance", "Appearance…", [this] { openAppearance(); });
+    menu("View");
     add("palette", "Command Palette…", [this] { openPalette(); }, Key::K, "Ctrl+K");
     add("audit", "Snapshots, Diff and Policy Check…", [this] { openAudit(); });
     add("compareTabs", "Compare Tabs Side by Side…", [this] { compareTabs(); });
@@ -349,6 +362,12 @@ void MainWindow::buildToolbar()
     add("copyFullResultAction", "Copy Full Result");
     add("copySelectionAction", "Copy Selection");
     add("advanced", "Advanced");
+    previewButton_ = &row.emplace<Button>("Privacy preview", ButtonVariant::Ghost);
+    previewButton_->semanticId = "togglePrivacyPreview";
+    previewButton_->visible = false;
+    previewButton_->tooltip = "Review possible contacts and local storage without running a lookup.";
+    keep(previewButton_->clicked.connect(nuski::WeakRef(*this),
+        [](MainWindow& self) { self.preview_->toggle(); }));
     keep(actions_.actionChanged.connect(nuski::WeakRef(*this), [](MainWindow& self, const std::string& id) {
         if (auto it = self.toolbar_.find(id); it != self.toolbar_.end())
             it->second->states.enabled = self.actions_.find(id)->enabled;
@@ -453,8 +472,17 @@ void MainWindow::buildWarning()
         auto options = self.advanced_.options();
         options.erase("network_policy");
         self.advanced_.setOptions(options);
+        self.refreshPreviews();
         self.banner_->visible = self.advanced_.hasNonDefaultNetworkPolicy();
     }));
+}
+
+void MainWindow::refreshPreviews()
+{
+    preview_->refresh();
+    for (const auto& batch : batches_)
+        if (batch->view())
+            batch->view()->refreshPreview();
 }
 
 void MainWindow::acceptOptions()
@@ -463,6 +491,7 @@ void MainWindow::acceptOptions()
     if (defaultDNSSEC_ != dnssec)
         dnssec_->setChecked(dnssec);
     defaultDNSSEC_ = dnssec;
+    refreshPreviews();
     banner_->visible = advanced_.hasNonDefaultNetworkPolicy();
     SettingsStore settings;
     settings.setAdvancedOptions(advanced_.persistentOptions());
@@ -493,6 +522,20 @@ void MainWindow::connectEngine()
         }
         self.status(message);
         self.scheduleValidation();
+    }));
+    keep(engine_.resultUnavailable.connect(weak, [](MainWindow& self, const std::string& token,
+                                                   const std::string& reason) {
+        const bool selected = self.currentToken() == token;
+        for (auto& tab : self.investigations_)
+            for (auto& entry : tab->history)
+                if (entry.token == token) {
+                    entry.token.clear();
+                    entry.rawRequest.clear();
+                    entry.unavailableReason = reason;
+                }
+        if (selected)
+            self.status(reason);
+        self.updateActions();
     }));
     keep(engine_.responseReceived.connect(weak, &MainWindow::handleResponse));
     keep(engine_.requestFailed.connect(weak, &MainWindow::handleFailure));
@@ -527,6 +570,8 @@ void MainWindow::updateActions()
     const bool ready = idle && engine_.isReady();
     const bool domain = ready && kind_ == "registrable_domain";
     const bool dnsName = domain || (ready && kind_ == "dns_name");
+    previewButton_->visible = engine_.supports("preview");
+    previewButton_->states.enabled = idle;
     target_->readOnly = !idle;
     for (auto* button : {lookup_, inspect_, dns_, diagnose_, investigate_})
         button->visible = idle;
@@ -621,7 +666,7 @@ void MainWindow::activateTab(std::size_t index)
     customTypes_->setText(current_->customTypes);
     for (auto* chip : chips_)
         static_cast<Chip*>(chip)->setChecked(std::ranges::find(current_->types, chip->accessibleName) != current_->types.end());
-    status({});
+    status(current_->position < 0 ? "" : current_->history[current_->position].unavailableReason);
     scheduleValidation();
 }
 
@@ -660,6 +705,7 @@ void MainWindow::navigate(int delta)
     current_->operation = entry.operation;
     target_->setText(entry.target);
     showEntry(*current_);
+    status(entry.unavailableReason);
     updateActions();
 }
 
@@ -719,8 +765,10 @@ void MainWindow::parsed(const Object& result)
         setDNSTypes(kind_ == "ip");
     const auto normalized = getStringOr(result, "normalized", input);
     target_->tooltip = normalized == input ? "" : "Will look up " + normalized;
-    if (current_->request.empty())
-        status({});
+    if (current_->request.empty()) {
+        const bool sameTarget = current_->position >= 0 && current_->history[current_->position].target == input;
+        status(sameTarget ? current_->history[current_->position].unavailableReason : "");
+    }
     updateActions();
 }
 
@@ -758,20 +806,29 @@ bool MainWindow::applyDNSOptions(Object& dns)
     return true;
 }
 
-void MainWindow::startOperation(std::string operation, std::string target)
+MainWindow::Object MainWindow::operationOptions(const std::string& operation)
 {
-    target = trimAscii(target.empty() ? target_->text() : target);
-    if (!engine_.isReady() || target.empty() || !current_->request.empty())
-        return;
     auto params = advanced_.options();
     if (operation != "investigate")
         params.erase("investigation");
     else if (getNumberOr(params, "timeout_ms") == 15000)
         params["timeout_ms"] = 30000;
     if (operation == "dns.query" && !applyDNSOptions(ensureObject(params, "dns")))
-        return;
-    params["targets"] = Array{target};
+        return {};
     params["operation"] = operation;
+    return params;
+}
+
+void MainWindow::startOperation(std::string operation, std::string target)
+{
+    target = trimAscii(target.empty() ? target_->text() : target);
+    if (!engine_.isReady() || target.empty() || !current_->request.empty())
+        return;
+    auto params = operationOptions(operation);
+    if (params.empty())
+        return;
+    preview_->hide();
+    params["targets"] = Array{target};
     current_->request = engine_.request("run", params);
     current_->operation = operation;
     current_->target = target;
@@ -856,7 +913,7 @@ void MainWindow::finishRun(Tab& tab, const Object& result)
         return;
     }
     tab.history.resize(++tab.position);
-    auto& entry = tab.history.emplace_back(Tab::Entry{tab.target, tab.operation, getStringOr(result, "token"), {}, *item});
+    auto& entry = tab.history.emplace_back(Tab::Entry{tab.target, tab.operation, getStringOr(result, "token"), {}, *item, {}});
     const auto* raw = getArray(*item, "raw_sources");
     if (!entry.token.empty() && engine_.isReady() && getBoolOr(*item, "raw_omitted")
         && getBoolOr(*item, "raw_available") && (!raw || raw->empty()))
@@ -1016,12 +1073,33 @@ void MainWindow::openBatch()
         return current;
     };
     batches_.push_back(std::make_unique<BatchWindowHost>(loop_, &engine_, options, providers_, headlessWindows_));
+    batches_.back()->session()->setAppearance(session_.appearance());
 }
 
 void MainWindow::openHelp()
 {
     if (!(headlessWindows_ ? help_.openHeadlessWindow(loop_) : help_.openWindow(loop_)))
         status("Could not open Whodis Help.");
+    else
+        help_.session()->setAppearance(session_.appearance());
+}
+
+void MainWindow::openAppearance()
+{
+    auto dialog = std::make_unique<AppearanceDialog>(session_.appearance());
+    dialog->keep(dialog->preview.connect(nuski::WeakRef(*this), &MainWindow::applyAppearance));
+    session_.root().push(std::move(dialog), session_.context());
+}
+
+void MainWindow::applyAppearance(const Appearance::Preferences& preferences)
+{
+    session_.setAppearance(preferences);
+    if (auto* help = help_.session())
+        help->setAppearance(preferences);
+    for (const auto& batch : batches_) {
+        if (auto* window = batch->session())
+            window->setAppearance(preferences);
+    }
 }
 
 void MainWindow::openPalette()

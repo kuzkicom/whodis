@@ -471,7 +471,8 @@ func validateSnapshot(snapshot Snapshot) error {
 		return fmt.Errorf("snapshot contains unsupported report schema %d", snapshot.Batch.SchemaVersion)
 	}
 	for index, request := range snapshot.Requests {
-		if request.Operation == whodis.OperationDNSTransfer || request.Diagnose.Remote || request.Diagnose.Trace || request.DNS.Globalping {
+		candidate := whodis.Request{Operation: request.Operation, DNS: request.DNS, Diagnose: whodis.DiagnoseOptions{Trace: request.Diagnose.Trace, Remote: request.Diagnose.Remote}}
+		if validateSnapshotRequest(candidate.WithDNSDefaults(), snapshot.Batch.SchemaVersion) != nil {
 			return fmt.Errorf("snapshot request %d contains an unsafe replay operation", index)
 		}
 		if err := whodis.ValidateInvestigationOptions(whodis.InvestigationOptions{

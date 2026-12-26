@@ -227,7 +227,8 @@ func cloudEndpointOverrides(runtime cliRuntime) map[string]string {
 			}
 		}
 	}
-	for _, provider := range []string{"aws", "azure", "gcp", "google", "cloudflare", "fastly", "oracle", "github", "digitalocean", "akamai"} {
+	// Preserve the extra provider names supported by environment overrides.
+	for _, provider := range append(whodis.CloudRangeFeeds(), "azure", "google", "akamai") {
 		key := "WHODIS_CLOUD_RANGE_ENDPOINT_" + strings.ToUpper(provider)
 		if endpoint := strings.TrimSpace(runtimeGetenv(runtime, key)); endpoint != "" {
 			endpoints[provider] = endpoint

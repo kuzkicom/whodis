@@ -1,5 +1,7 @@
 #pragma once
 
+#include "Appearance.h"
+
 #include <nuski/ui/overlays.h>
 #include <nuski/ui/scroll_area.h>
 #include <nuski/ui/semantics.h>
@@ -119,6 +121,8 @@ public:
     nuski::window::Window& window() { return *window_; }
     nuski::ui::UiContext& context() { return context_; }
     nuski::ui::OverlayStack& root() { return root_; }
+    const Appearance::Preferences& appearance() const { return appearance_; }
+    void setAppearance(const Appearance::Preferences&);
     void requestFrame();
     bool renderFrame();
     std::function<void()> onClose;
@@ -134,6 +138,8 @@ private:
     nuski::ui::UiContext context_;
     nuski::ui::OverlayStack root_;
     nuski::gfx::DrawList frame_;
+    Appearance::Preferences appearance_;
+    bool systemDark_;
     std::uint32_t width_ = 0, height_ = 0;
     float scale_ = 0;
     bool pending_ = false, minimized_ = false;

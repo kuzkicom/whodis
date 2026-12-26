@@ -13,6 +13,28 @@ import (
 	"github.com/Alex9001/whodis/v2"
 )
 
+// ValidateSnapshotRequest checks replay eligibility without capturing any data.
+// Callers can surface the same reason before starting a run or writing a file.
+func ValidateSnapshotRequest(request whodis.Request) error {
+	return validateSnapshotRequest(request.WithDNSDefaults(), whodis.ReportSchemaVersion)
+}
+
+func validateSnapshotRequest(request whodis.Request, schema int) error {
+	if request.Operation == whodis.OperationDNSTransfer || request.Diagnose.Trace || request.Diagnose.Remote {
+		return fmt.Errorf("zone transfers and remote/path diagnoses cannot be snapshotted")
+	}
+	if effectiveDNSOptions(request).Globalping || (request.Operation == whodis.OperationInvestigate && request.Diagnose.DNS.Globalping) {
+		return fmt.Errorf("globalping results cannot be snapshotted")
+	}
+	if len(request.Investigation.Enrichments) > 0 {
+		return fmt.Errorf("third-party enrichment results cannot be snapshotted")
+	}
+	if schema >= 6 && request.Operation == whodis.OperationInvestigate {
+		return validateInvestigationDNS(request)
+	}
+	return nil
+}
+
 // NewSnapshot creates a sanitized immutable snapshot value.
 func NewSnapshot(requests []whodis.Request, batch whodis.BatchReport, generator GeneratorInfo, label string) (Snapshot, error) {
 	if len(requests) == 0 || len(batch.Reports) == 0 || len(requests) != len(batch.Reports) {
@@ -23,16 +45,14 @@ func NewSnapshot(requests []whodis.Request, batch whodis.BatchReport, generator 
 	for index, request := range requests {
 		if batch.SchemaVersion >= 6 {
 			request = request.WithDNSDefaults()
-		}
-		investigate := request.Operation == whodis.OperationInvestigate
-		globalping := effectiveDNSOptions(request).Globalping || (investigate && request.Diagnose.DNS.Globalping)
-		if request.Operation == whodis.OperationDNSTransfer || request.Diagnose.Remote || request.Diagnose.Trace || globalping || len(request.Investigation.Enrichments) > 0 {
-			return Snapshot{}, fmt.Errorf("zone transfers, remote/path diagnoses, globalping probes, and third-party enrichments cannot be snapshotted")
-		}
-		if batch.SchemaVersion >= 6 && investigate {
-			if err := validateInvestigationDNS(request); err != nil {
-				return Snapshot{}, fmt.Errorf("snapshot request %d: %w", index, err)
+			if request.Operation == whodis.OperationInvestigate {
+				if _, err := whodis.ParseSubject(request.Target, request.Operation); err != nil {
+					return Snapshot{}, fmt.Errorf("snapshot request %d: %w", index, err)
+				}
 			}
+		}
+		if err := validateSnapshotRequest(request, batch.SchemaVersion); err != nil {
+			return Snapshot{}, fmt.Errorf("snapshot request %d: %w", index, err)
 		}
 		replay[index] = sanitizeRequest(request)
 	}
@@ -53,12 +73,12 @@ func NewSnapshot(requests []whodis.Request, batch whodis.BatchReport, generator 
 // endpoints so replay cannot silently replace a diagnosis resolver.
 func validateInvestigationDNS(request whodis.Request) error {
 	stage := ReplayRequest{Operation: request.Operation, Target: request.Target, DNS: request.Investigation.DNS}
-	investigation, err := canonicalRequestScope(stage)
+	investigation, err := canonicalRequestOptions(stage)
 	if err != nil {
 		return err
 	}
 	stage.DNS = request.Diagnose.DNS
-	diagnosis, err := canonicalRequestScope(stage)
+	diagnosis, err := canonicalRequestOptions(stage)
 	if err != nil {
 		return err
 	}

@@ -28,7 +28,7 @@ func runAuditCommand(args []string, stdout, stderr io.Writer, runtime cliRuntime
 	case "snapshot":
 		return runSnapshotCommand(args[1:], stdout, stderr), true
 	case "diff":
-		return runDiffCommand(args[1:], stdout, stderr), true
+		return runDiffCommand(args[1:], stdout, stderr, runtime), true
 	case "check":
 		return runCheckCommand(args[1:], stdout, stderr, runtime), true
 	default:
@@ -232,7 +232,7 @@ type diffCLIOptions struct {
 	force                  bool
 }
 
-func runDiffCommand(args []string, stdout, stderr io.Writer) int {
+func runDiffCommand(args []string, stdout, stderr io.Writer, runtime cliRuntime) int {
 	options := diffCLIOptions{format: "plain"}
 	for index := 0; index < len(args); index++ {
 		switch args[index] {
@@ -303,9 +303,9 @@ func runDiffCommand(args []string, stdout, stderr io.Writer) int {
 			fmt.Fprintln(stderr, "whodis:", err)
 			return 2
 		}
-		engine := whodis.NewEngine(whodis.EngineOptions{})
+		engine := runtime.engineFor(whodis.EngineOptions{})
 		defer engine.Close()
-		batch, err := engine.RunBatch(context.Background(), whodis.BatchRequest{Requests: requests, Workers: 4})
+		batch, err := engine.RunBatch(context.Background(), whodis.BatchRequest{Requests: requests, Workers: whodis.DefaultBatchWorkers})
 		if err != nil {
 			fmt.Fprintln(stderr, "whodis:", err)
 			return 1
@@ -400,7 +400,7 @@ func runCheckCommand(args []string, stdout, stderr io.Writer, runtime cliRuntime
 		}
 		baseline = &snapshot
 	}
-	requests, batch, currentStored, code, err := loadCheckBatch(options, config, configExists, store, baseline)
+	requests, batch, currentStored, code, err := runtime.loadCheckBatch(options, config, configExists, store, baseline)
 	if err != nil {
 		fmt.Fprintln(stderr, "whodis:", err)
 		return code
@@ -444,7 +444,7 @@ func parseCheckCLIOptions(args []string) (checkCLIOptions, bool, error) {
 		args: args,
 		options: checkCLIOptions{
 			scrutiny: audit.ScrutinyStandard, format: "plain",
-			timeout: 20 * time.Second, jobs: 4,
+			timeout: 20 * time.Second, jobs: whodis.DefaultBatchWorkers,
 		},
 	}
 	for parser.index = 0; parser.index < len(parser.args); parser.index++ {
@@ -553,8 +553,8 @@ func (parser *checkArgParser) parseCurrent() (bool, error) {
 			return false, err
 		}
 		jobs, err := strconv.Atoi(item)
-		if err != nil || jobs < 1 || jobs > 32 {
-			return false, fmt.Errorf("--jobs must be between 1 and 32")
+		if err != nil || jobs < 1 || jobs > whodis.MaximumBatchWorkers {
+			return false, fmt.Errorf("--jobs must be between 1 and %d", whodis.MaximumBatchWorkers)
 		}
 		parser.options.jobs = jobs
 	case "--save":
@@ -609,7 +609,7 @@ func validateCheckCLIOptions(options checkCLIOptions) error {
 	return nil
 }
 
-func loadCheckBatch(options checkCLIOptions, config userConfig, configExists bool, store *audit.FileStore, baseline *audit.Snapshot) ([]whodis.Request, whodis.BatchReport, *audit.Snapshot, int, error) {
+func (runtime cliRuntime) loadCheckBatch(options checkCLIOptions, config userConfig, configExists bool, store *audit.FileStore, baseline *audit.Snapshot) ([]whodis.Request, whodis.BatchReport, *audit.Snapshot, int, error) {
 	if options.snapshot != "" {
 		snapshot, err := loadSnapshotReference(store, options.snapshot)
 		if err != nil {
@@ -619,7 +619,7 @@ func loadCheckBatch(options checkCLIOptions, config userConfig, configExists boo
 	}
 	options.timeout = options.effectiveTimeout()
 	requests := buildCheckRequests(options, config, configExists, baseline)
-	engine := whodis.NewEngine(whodis.EngineOptions{Timeout: options.timeout})
+	engine := runtime.engineFor(whodis.EngineOptions{Timeout: options.timeout})
 	defer engine.Close()
 	batch, err := engine.RunBatch(context.Background(), whodis.BatchRequest{Requests: requests, Workers: options.jobs})
 	if err != nil {

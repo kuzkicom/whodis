@@ -1,5 +1,7 @@
 #include "Appearance.h"
+#include "AppearanceDialog.h"
 #include "TestSupport.h"
+#include "WorkbenchControls.h"
 
 #include <algorithm>
 #include <array>
@@ -218,6 +220,54 @@ TEST_CASE("Appearance: toThemeTokens preserves surfaces and contrast for light a
     CHECK(darkTokens.surfaceRaised == Appearance::fromHex("#252d35"));
     CHECK(darkTokens.selection == Appearance::fromHex("#214b5a"));
     CHECK(darkTokens.onSelection == Appearance::fromHex("#f4fbff"));
+}
+
+TEST_CASE("New windows default to Desktop with Compact buttons and Standard density")
+{
+    WhodisTest::TempSettingsGuard temporary;
+    const auto preferences = AppearanceDialog::loadPreferences();
+    CHECK(preferences.scheme == Appearance::ColorScheme::System);
+    CHECK(preferences.style.interfaceStyle == nuski::ui::InterfaceStyle::Desktop);
+    CHECK(preferences.style.buttonStyle == nuski::ui::ButtonStylePreset::Compact);
+    CHECK(preferences.style.density == nuski::ui::UiDensity::Standard);
+
+    nuski::HeadlessEventLoop loop;
+    auto session = WindowSession::createHeadless(loop);
+    CHECK(session->appearance() == preferences);
+    CHECK(session->context().style == preferences.style);
+}
+
+TEST_CASE("Unknown appearance settings fall back independently")
+{
+    WhodisTest::TempSettingsGuard temporary;
+    SettingsStore settings;
+    settings.setString("appearance/scheme", "unknown");
+    settings.setString("appearance/interface", "high-contrast");
+    settings.setInt64("appearance/buttons", 3);
+    settings.setString("appearance/density", "comfortable");
+    REQUIRE(settings.flush());
+    const auto preferences = AppearanceDialog::loadPreferences();
+    CHECK(preferences.scheme == Appearance::ColorScheme::System);
+    CHECK(preferences.style.interfaceStyle == nuski::ui::InterfaceStyle::HighContrast);
+    CHECK(preferences.style.buttonStyle == nuski::ui::ButtonStylePreset::Compact);
+    CHECK(preferences.style.density == nuski::ui::UiDensity::Comfortable);
+}
+
+TEST_CASE("Explicit color schemes track system changes for the next switch back to System")
+{
+    nuski::HeadlessEventLoop loop;
+    auto session = WindowSession::createHeadless(loop);
+    const auto light = session->context().theme.window;
+    const auto dark = Appearance::fromHex("#171b20");
+    session->setAppearance({Appearance::ColorScheme::Light});
+    session->window().injectPlatformEvent(nuski::window::ThemeChangedEvent{true});
+    loop.run();
+    CHECK(session->context().theme.window == light);
+    session->setAppearance({});
+    CHECK(session->context().theme.window == dark);
+    session->window().injectPlatformEvent(nuski::window::ThemeChangedEvent{false});
+    loop.run();
+    CHECK(session->context().theme.window == light);
 }
 
 WHODIS_TEST_MAIN()

@@ -7,8 +7,10 @@ import (
 )
 
 const (
-	defaultBatchWorkers = 4
-	maximumBatchWorkers = 32
+	// DefaultBatchWorkers is used when the requested worker count is zero.
+	DefaultBatchWorkers = 4
+	// MaximumBatchWorkers bounds batch and streaming concurrency.
+	MaximumBatchWorkers = 32
 )
 
 // LookupBatch resolves each input independently with bounded concurrency. It
@@ -20,10 +22,10 @@ func (c *Client) LookupBatch(ctx context.Context, inputs []string, options Batch
 	}
 	workers := options.Workers
 	if workers == 0 {
-		workers = defaultBatchWorkers
+		workers = DefaultBatchWorkers
 	}
-	if workers < 1 || workers > maximumBatchWorkers {
-		return BatchResult{}, lookupError(ErrorInvalidInput, fmt.Sprintf("batch workers must be between 1 and %d", maximumBatchWorkers), nil)
+	if workers < 1 || workers > MaximumBatchWorkers {
+		return BatchResult{}, lookupError(ErrorInvalidInput, fmt.Sprintf("batch workers must be between 1 and %d", MaximumBatchWorkers), nil)
 	}
 	if workers > len(inputs) {
 		workers = len(inputs)

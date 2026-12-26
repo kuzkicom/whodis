@@ -1,40 +1,47 @@
 <!-- Update this heading and body before each stable release. The release
 workflow uses this file only when the heading matches the tag. -->
-# Whodis v2.7.0
+# Whodis v2.8.0
 
-Whodis replaces Qt 6 with **Nuski v0.1.0** in the native C++20 desktop
-workbench. The CLI and desktop app share the WHOIS and network fixes below.
-Whodis continues to use Report Schema v6 and Desktop Engine Protocol v6.
+Whodis can now show you what a lookup would do before you run it. The
+desktop app also adds appearance settings and prebuilt Arch and Artix packages.
 
-## Native desktop workbench
+## Preview a lookup
 
-- **Focus rings** appear when you navigate with the keyboard and disappear
-  when you click a control with the pointer.
-- **Window chrome** gives controls a tactile pressed state. Whodis uses native
-  window icons and negotiates system title bars with the window manager.
-  Framed modal dialogs stand out from the workbench behind them.
-- **Native desktop menus** show right-aligned shortcuts. Submenu corridors
-  keep the menu open while you move diagonally toward a nested command.
-- **Monospace text** preserves alignment in raw responses, policy YAML, batch
-  input, and code examples in Help.
-- **GPU rendering** uses Vulkan on Linux, Metal on macOS, and D3D12 on Windows,
-  with automatic software fallback. Run `whodis-gui --headless-audit` to check
-  UI startup without opening a window.
+- Add `--dry-run` to a CLI lookup or open **Privacy preview** in the main or
+  batch window. The preview lists possible service contacts, optional
+  providers, local storage, and any reason a snapshot cannot be saved.
+- Try `whodis inspect example.com --dry-run --save`. The plan goes to
+  standard output without running the lookup or writing the snapshot.
+  Add `--json` for scripts or `--redact` to hide public endpoint names.
+- CLI and desktop lookups use cached cloud ranges. Refresh them explicitly
+  in **Advanced** or with `whodis data refresh cloud-ranges`.
 
-Whodis links Nuski statically and has no Qt runtime dependencies. Desktop
-packages include Linux AppImages, Windows NSIS installers and portable ZIPs,
-and a universal macOS DMG for Intel and Apple silicon. The `whodis-gui` AUR
-package builds from the same pinned Nuski source. Each desktop package
-includes the lookup engine, so the CLI is optional.
+## Customize the desktop
 
-## WHOIS and network policy fixes
+Open **View → Appearance…** or press **Ctrl+K** and search for **Appearance**.
+Nuski v0.3.0 offers six interface styles, seven button styles, three densities,
+and System, Light, and Dark colors. New profiles use the Desktop interface,
+Compact buttons, Standard density, and the system color scheme.
 
-- **WHOIS referrals** preserve registry data if a later WHOIS lookup fails.
-  A notice explains the skipped referral. If no usable registration data
-  was returned, the lookup still reports the error.
-- **Dual-stack lookups** filter out NAT64 addresses in `64:ff9b::/96` that
-  encode public IPv4 destinations. Other permitted addresses remain usable.
-  Whodis still blocks responses containing only NAT64 addresses.
-- **Abuse contacts** are now extracted as structured entities from registrar
-  and organization WHOIS fields. Registrar abuse details stay attached to
-  the registrar, and duplicate organization contacts merge by email address.
+Changes preview across open windows. Choose **Save** to keep them or press
+**Esc** to undo the preview. **Restore defaults** brings back the starting look.
+
+## Exports and saved results
+
+- The CLI, bundles, and desktop use a shared redaction policy for raw
+  responses, contact fields, private resolver endpoints, and sensitive URL
+  components. Review the remaining public names and records before sharing.
+- The desktop keeps displayed results readable when the helper drops cached
+  data. Run the lookup again to export or retry after expiry. The helper
+  retains results for up to 30 minutes and may evict them earlier to stay
+  within its memory and item limits.
+
+## Packages and compatibility
+
+- Arch and Artix users can install the desktop app from the x86_64 or
+  aarch64 `.pkg.tar.zst` packages. Each includes the private lookup engine.
+- Go callers can use `Request.Permissions()`, `audit.ValidateSnapshotRequest`,
+  and `whodis.RedactForExport` to inspect a request, check snapshot eligibility,
+  and create a redacted copy with explicit error handling.
+- Report Schema v6 and Desktop Engine Protocol v6 remain in use. Older helpers
+  can negotiate v5. The desktop hides preview controls when unsupported.

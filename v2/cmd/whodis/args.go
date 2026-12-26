@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/Alex9001/whodis/v2"
+	"github.com/Alex9001/whodis/v2/audit"
 )
 
 type cliArgParser struct {
@@ -20,7 +21,7 @@ func parseCLIArgs(args []string) (cliOptions, error) {
 	parser := cliArgParser{
 		options: cliOptions{
 			task: taskLookup, protocol: whodis.ProtocolAuto, fallback: whodis.FallbackUnavailable,
-			timeout: 15 * time.Second, color: "auto", jobs: 4, schemaVersion: whodis.ReportSchemaVersion,
+			timeout: 15 * time.Second, color: "auto", jobs: whodis.DefaultBatchWorkers, schemaVersion: whodis.ReportSchemaVersion,
 		},
 	}
 	remaining, err := parseCommandPrefix(args, &parser.options, parser.appendField)
@@ -181,6 +182,11 @@ func (parser *cliArgParser) parsePowerUserOption(name, inline string, hasInline 
 		if parser.options.bundlePath == "" || parser.options.bundlePath == "-" {
 			return true, fmt.Errorf("--bundle requires a directory or .zip path")
 		}
+	case "--dry-run":
+		if hasInline {
+			return true, fmt.Errorf("--dry-run does not take a value")
+		}
+		parser.options.dryRun = true
 	case "--redact":
 		if hasInline {
 			return true, fmt.Errorf("--redact does not take a value")
@@ -230,8 +236,8 @@ func (parser *cliArgParser) parseGeneralOption(name, inline string, hasInline bo
 			return true, err
 		}
 		jobs, err := strconv.Atoi(v)
-		if err != nil || jobs < 1 || jobs > 32 {
-			return true, fmt.Errorf("--jobs must be a whole number between 1 and 32")
+		if err != nil || jobs < 1 || jobs > whodis.MaximumBatchWorkers {
+			return true, fmt.Errorf("--jobs must be a whole number between 1 and %d", whodis.MaximumBatchWorkers)
 		}
 		parser.options.jobs = jobs
 	case "--server":
@@ -673,11 +679,8 @@ func validateSnapshotCLIOptions(options cliOptions) error {
 	if options.snapshotLabel != "" && !options.saveSnapshot {
 		return fmt.Errorf("--label requires --save")
 	}
-	if options.saveSnapshot && (options.task == taskAXFR || options.task == taskDNSTransfer || options.remote || options.trace) {
-		return fmt.Errorf("zone transfers and remote/path diagnoses cannot be snapshotted")
-	}
-	if options.saveSnapshot && len(options.enrichments) > 0 {
-		return fmt.Errorf("third-party enrichment results cannot be snapshotted; omit --enrich")
+	if options.saveSnapshot {
+		return audit.ValidateSnapshotRequest(options.requestTemplate())
 	}
 	return nil
 }

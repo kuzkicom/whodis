@@ -5,14 +5,14 @@ pkgver=@PKGVER@
 pkgrel=1
 pkgdesc='Native interface for evidence-backed domain investigation with Whodis'
 arch=('x86_64' 'aarch64')
-url='https://github.com/Alex9001/whodis'
+url='https://github.com/masterhej/whodis'
 license=('MIT')
 depends=('gcc-libs' 'glibc')
 makedepends=('cmake' 'git' 'go' 'ninja')
 checkdepends=('ttf-dejavu')
 options=('!lto')
 source=("whodis_${pkgver}_source.tar.gz::${url}/releases/download/v${pkgver}/whodis_${pkgver}_source.tar.gz"
-        'git+https://github.com/cyberfracture/nuski.git#commit=e80d46a365995b9e04777ab73ed5ae8fe6312b04')
+        'git+https://github.com/cyberfracture/nuski.git#commit=a93aa02824e3b545f38380766710d95f375a58ec')
 sha256sums=('@SHA256@' 'SKIP')
 
 prepare() {

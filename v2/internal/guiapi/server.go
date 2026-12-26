@@ -259,7 +259,7 @@ func (server *Server) handle(rpcRequest request) {
 			return
 		}
 		server.writeResult(rpcRequest.ID, rendered)
-	case "snapshot.list", "snapshot.save", "snapshot.show", "snapshot.remove", "snapshot.export", "snapshot.import", "diff.run", "check.run":
+	case "snapshot.list", "snapshot.compatible", "snapshot.save", "snapshot.show", "snapshot.remove", "snapshot.export", "snapshot.import", "diff.run", "check.run":
 		server.handleAuditRPC(rpcRequest)
 	case "data.status", "data.refresh", "data.import":
 		server.handleDataRPC(rpcRequest)
@@ -290,7 +290,7 @@ func (server *Server) handleHello(id json.RawMessage, payload json.RawMessage) {
 		InvestigationLinkProviders: whodis.AvailableInvestigationLinkProviders(),
 	}
 	if negotiated >= 6 {
-		result.Capabilities = append(result.Capabilities, "preview", "result_expiry")
+		result.Capabilities = append(result.Capabilities, "preview", "result_expiry", "active_changes")
 		result.SupportedVersions = versions
 		result.Limits = &engineLimits{MaxBatchItems: maximumGUIBatchItems, MaxWorkers: whodis.MaximumBatchWorkers, DefaultWorkers: whodis.DefaultBatchWorkers}
 	}

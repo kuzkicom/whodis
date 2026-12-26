@@ -1,6 +1,7 @@
 package audit
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -176,6 +177,56 @@ func TestSnapshotSanitizesEndpointCredentials(t *testing.T) {
 	}
 }
 
+func TestListCompatibleMatchesFullScopeWithoutWriting(t *testing.T) {
+	dir := t.TempDir()
+	store, err := NewFileStore(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	active := snapshotFixture(t, 120, nil)
+	active.Requests[0].DNS.Types = []string{"A", "MX"}
+	for i, kind := range []string{"first", "second", "other types", "other resolver", "other strategy"} {
+		saved := snapshotFixture(t, 300, nil)
+		saved.ID = fmt.Sprintf("snap_20261001T000000Z_%08x", i)
+		saved.CreatedAt = active.CreatedAt.Add(time.Duration(i-5) * time.Hour)
+		saved.Label = kind
+		saved.Requests[0].DNS.Types = []string{"mx", "a"}
+		switch kind {
+		case "other types":
+			saved.Requests[0].DNS.Types = []string{"A"}
+		case "other resolver":
+			saved.Requests[0].DNS.Resolvers = []string{"192.0.2.1"}
+		case "other strategy":
+			saved.Requests[0].DNS.EDNS.DNSSEC = true
+		}
+		if _, err := store.Put(saved); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, cached := range []bool{true, false} {
+		if !cached {
+			if err := os.Remove(filepath.Join(dir, indexFilename)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		got, err := store.ListCompatible(t.Context(), active)
+		if err != nil || len(got) != 2 || got[0].Label != "second" || got[1].Label != "first" {
+			t.Fatalf("cached %t: %+v, %v", cached, got, err)
+		}
+		if got[0].Path != "" {
+			t.Fatal("baseline list exposed local path")
+		}
+	}
+	if entries, err := os.ReadDir(dir); err != nil || len(entries) != 5 {
+		t.Fatalf("discovery wrote files: %v, %v", entries, err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if _, err := store.ListCompatible(ctx, active); !errors.Is(err, context.Canceled) {
+		t.Fatalf("expected cancellation, got %v", err)
+	}
+}
+
 func TestDiffIgnoresTTLAndOrderByDefault(t *testing.T) {
 	before := snapshotFixture(t, 100, []whodis.DNSRecord{
 		{Name: "example.test", Type: "NS", TTL: 100, Value: "ns1.example.test"},
@@ -227,7 +278,7 @@ func TestDiffRefusesIncompatibleRequestScope(t *testing.T) {
 	after.Requests[0].DNS.Types = []string{"MX"}
 	after.Batch.Reports[0].DNS.Inventory.Records = nil
 	changes, err := Diff(before, after, DiffOptions{})
-	if err != nil || len(changes.Changes) != 0 || len(changes.Warnings) != 1 {
+	if err != nil || len(changes.Changes) != 0 || len(changes.Warnings) != 1 || !strings.Contains(changes.Summary(), "Not comparable") {
 		t.Fatalf("incompatible scope diff = %#v, %v", changes, err)
 	}
 }

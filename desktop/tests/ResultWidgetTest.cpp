@@ -34,7 +34,7 @@ int fakeEngine(const char* protocol)
         if (method == "hello") {
             Object hello{{"protocol_version", std::atoi(protocol)}, {"engine_version", "test"}};
             if (std::string_view(protocol) == "6-features") {
-                hello["capabilities"] = Array{"preview", "result_expiry"};
+                hello["capabilities"] = Array{"preview", "result_expiry", "active_changes"};
                 hello["limits"] = Object{{"max_batch_items", 2}, {"max_workers", 3}, {"default_workers", 2}};
             }
             sendFrame({{"id", id}, {"result", std::move(hello)}});
@@ -214,10 +214,105 @@ TEST_CASE("Eviction clears the old save action without discarding the displayed 
     CHECK(s.enabled("saveCurrent"));
     s.trigger("back");
     CHECK(s.main.currentResult().currentTarget() == "old.example");
-    CHECK(!s.enabled("saveCurrent") && !s.enabled("saveRedacted"));
+    CHECK(!s.enabled("saveCurrent") && !s.enabled("saveRedacted") && !s.enabled("changes"));
     CHECK(s.status().find("newer results") != std::string_view::npos);
     s.trigger("forward");
-    CHECK(s.main.currentToken() == "newest" && s.enabled("saveCurrent"));
+    CHECK(s.main.currentToken() == "newest" && s.enabled("saveCurrent") && s.enabled("changes"));
+}
+
+TEST_CASE("Changes selects the newest compatible baseline and copies only the redacted brief")
+{
+    WhodisTest::TempSettingsGuard settings;
+    Scene s("6-features");
+    CHECK(!s.enabled("changes"));
+    s.lookup("example.test", "active");
+    REQUIRE(s.enabled("changes"));
+    s.click("toolbar.changes");
+    const auto find = s.request("snapshot.compatible");
+    CHECK(getString(find.params, "token") == "active");
+    Array candidates{Object{{"label", "Production"}, {"created_at", "2026-12-12T18:26:00.583950Z"}, {"id", "latest"}},
+                     Object{{"label", "Older"}, {"created_at", "2026-11-11"}, {"id", "old"}}};
+    s.reply(find, {{"scope", "example.test · registration"}, {"snapshots", candidates}});
+    auto& baseline = s.get<DynamicComboBox>("diffBefore");
+    CHECK(baseline.currentText().find("Production") != std::string::npos);
+    CHECK(baseline.currentText().find("2026-12-12 18:26:00 UTC") != std::string::npos);
+    CHECK(s.get<Label>("changeScope").accessibleName == "example.test · registration");
+    auto check = s.request("check.run");
+    CHECK(check.params.size() == 2);
+    CHECK(getString(check.params, "token") == "active");
+    CHECK(getString(check.params, "against") == "latest");
+    const std::string brief = "Whodis · Comparison incomplete. 1 confirmed change.\nRegistration · 1";
+    Object row{{"path", "/reports/example.test/registration/registration/object/registrar"},
+               {"kind", "changed"}, {"before", Array{"Private Old"}}, {"after", Array{"Private New"}}};
+    Object group{{"name", "Registration"}, {"rows", Array{0}}};
+    Object display{{"summary", "Comparison incomplete. 1 confirmed change."},
+                   {"brief", brief}, {"groups", Array{group}}};
+    Object changes{{"changes", Array{row}}, {"warnings", Array{"DNS unavailable"}}};
+    s.reply(check, {{"changes", changes}, {"display", display}});
+    auto& grid = s.get<DataGridView>("diffTable");
+    REQUIRE(grid.rowCount() == 2);
+    CHECK(grid.row(0).isGroup && grid.row(0).cells[0].text == "Registration");
+    CHECK(grid.row(1).cells[2].text == "Private Old");
+    CHECK(grid.row(1).cells[3].text == "Private New");
+    CHECK(s.get<Label>("auditStatus").accessibleName.find("DNS unavailable") != std::string::npos);
+    s.audit(false);
+    s.audit(true);
+    s.click("copyChanges");
+    CHECK(s.ctx.paste() == brief);
+    baseline.select(1);
+    CHECK(grid.rowCount() == 0 && !s.get<Button>("copyChanges").states.enabled);
+    check = s.request("check.run");
+    CHECK(getString(check.params, "against") == "old");
+    Object dns{{"path", "/reports/example.test/inspect/dns/inventory/records"}, {"kind", "added"},
+               {"after", Array{R"({"name":"example.test","type":"MX","value":"mail.example.test"})"}}};
+    s.reply(check, {{"changes", Object{{"changes", Array{dns}}}},
+                    {"display", Object{{"summary", "1 confirmed change."}}}});
+    REQUIRE(grid.rowCount() == 1);
+    CHECK(grid.row(0).cells[3].text == "MX  example.test  mail.example.test");
+    s.engine.resultUnavailable.emit("active", "Result expired.");
+    CHECK(!baseline.states.enabled && !s.get<Button>("saveSnapshot").states.enabled);
+    CHECK(s.get<Label>("changeScope").accessibleName.find("again") != std::string::npos);
+    s.click("auditClose");
+    CHECK(!s.enabled("changes"));
+    CHECK(s.main.currentResult().currentTarget() == "example.test");
+    CHECK(s.requests.empty());
+    s.click("runAgain");
+    const auto again = s.request("run");
+    CHECK(getString(again.params, "operation") == "registration");
+    CHECK(getStringList(again.params, "targets") == std::vector<std::string>{"example.test"});
+    s.finish(again, "refreshed");
+    CHECK(s.enabled("changes") && !s.get<Button>("runAgain").visible);
+}
+
+TEST_CASE("Changes is opt-in, handles an empty store, and never falls back to live replay")
+{
+    WhodisTest::TempSettingsGuard settings;
+    {
+        Scene legacy;
+        legacy.lookup("example.test", "legacy");
+        CHECK(!legacy.enabled("changes") && !legacy.get<Button>("toolbar.changes").visible);
+    }
+    Scene s("6-features");
+    s.lookup("example.test", "active");
+    s.trigger("changes");
+    s.reply(s.request("snapshot.compatible"), {{"snapshots", Array{}}, {"scope", "example.test · registration"}});
+    CHECK(s.get<Label>("auditStatus").accessibleName.find("No compatible snapshot") != std::string::npos);
+    CHECK(!s.get<Button>("copyChanges").states.enabled && s.requests.empty());
+    s.get<LineEdit>("snapshotLabel").setText(" production ");
+    s.click("saveSnapshot");
+    const auto save = s.request("snapshot.save");
+    CHECK(getString(save.params, "token") == "active");
+    CHECK(getString(save.params, "label") == "production");
+    s.reply(save, {{"id", "created"}});
+    CHECK(s.get<Label>("auditStatus").accessibleName.find("Snapshot saved") != std::string::npos);
+    CHECK(!s.get<Button>("saveSnapshot").states.enabled && s.requests.empty());
+    s.click("auditClose");
+    s.trigger("changes");
+    const auto pending = s.request("snapshot.compatible");
+    s.click("auditClose");
+    CHECK(getString(s.request("cancel").params, "request_id") == pending.id);
+    s.reply(pending, {{"snapshots", Array{Object{{"id", "stale"}}}}});
+    CHECK(s.requests.empty() && !s.stack.top());
 }
 
 TEST_CASE("Privacy preview follows the selected operation and ignores stale replies")

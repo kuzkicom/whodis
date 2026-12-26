@@ -10,7 +10,7 @@ set(WHODIS_BUNDLE_VERSION "${WHODIS_VERSION}" CACHE STRING "Numeric macOS bundle
 option(WHODIS_BUILD_ENGINE "Build the Go whodis-gui-engine helper binary" ON)
 option(WHODIS_REQUIRE_PINNED_NUSKI "Skip sibling Nuski checkout and resolve installed or pinned Nuski" OFF)
 set(NUSKI_SOURCE_DIR "" CACHE PATH "Optional explicit path to a Nuski source tree")
-set(NUSKI_GIT_TAG "e80d46a365995b9e04777ab73ed5ae8fe6312b04" CACHE STRING "Pinned Nuski git commit for FetchContent fallback")
+set(NUSKI_GIT_TAG "a93aa02824e3b545f38380766710d95f375a58ec" CACHE STRING "Pinned Nuski git commit for FetchContent fallback")
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -30,7 +30,7 @@ if(NUSKI_SOURCE_DIR)
 elseif(NOT WHODIS_REQUIRE_PINNED_NUSKI AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../../nuski/CMakeLists.txt")
     add_subdirectory("${CMAKE_CURRENT_SOURCE_DIR}/../../nuski" "${CMAKE_BINARY_DIR}/_deps/nuski" EXCLUDE_FROM_ALL)
 else()
-    find_package(Nuski 0.3.0 QUIET COMPONENTS core gfx window gpu ui agent)
+    find_package(Nuski 0.4.0 QUIET COMPONENTS core gfx window gpu ui agent)
     if(NOT (TARGET Nuski::core AND TARGET Nuski::gfx AND TARGET Nuski::window
             AND TARGET Nuski::gpu AND TARGET Nuski::ui AND TARGET Nuski::agent))
         include(FetchContent)

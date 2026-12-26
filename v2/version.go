@@ -47,5 +47,5 @@ func normalizedProductVersion(value string) string {
 }
 
 func productUserAgent() string {
-	return "whodis/" + productVersion() + " (+https://github.com/Alex9001/whodis)"
+	return "whodis/" + productVersion() + " (+https://github.com/masterhej/whodis)"
 }

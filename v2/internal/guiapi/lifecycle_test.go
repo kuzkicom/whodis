@@ -29,7 +29,7 @@ func TestPreviewNegotiationAndOptIns(t *testing.T) {
 		if rpcErr != nil || json.Unmarshal(data, &hello) != nil || hello.ProtocolVersion != version {
 			t.Fatalf("hello: %s %v", data, rpcErr)
 		}
-		for _, capability := range []string{"preview", "result_expiry"} {
+		for _, capability := range []string{"preview", "result_expiry", "active_changes"} {
 			if slices.Contains(hello.Capabilities, capability) != (version == 6) {
 				t.Fatalf("unexpected capability %s: %s", capability, data)
 			}
@@ -71,7 +71,7 @@ func TestPreviewNegotiationAndOptIns(t *testing.T) {
 func assertResultUnavailable(t *testing.T, server *Server, output *bytes.Buffer, token, reason string) {
 	t.Helper()
 	server.SetSnapshotDir(t.TempDir())
-	for _, method := range []string{"export", "raw", "check.run", "snapshot.save", "run"} {
+	for _, method := range []string{"export", "raw", "check.run", "snapshot.save", "snapshot.compatible", "run"} {
 		var params any = map[string]string{"token": token}
 		if method == "run" {
 			params = runParams{Operation: whodis.OperationRegistration, Targets: []string{"example.test"}, BaseToken: token, ReplaceIndices: []int{0}}

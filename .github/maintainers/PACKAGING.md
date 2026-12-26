@@ -9,9 +9,9 @@ After a stable release is published, generate checksum-pinned community
 manifests from its `checksums.txt`:
 
 ```bash
-release="$(gh release view --repo Alex9001/whodis --json tagName --jq .tagName)"
+release="$(gh release view --repo masterhej/whodis --json tagName --jq .tagName)"
 package_work="$(mktemp -d)"
-gh release download "$release" --repo Alex9001/whodis \
+gh release download "$release" --repo masterhej/whodis \
   --pattern checksums.txt --dir "$package_work"
 scripts/render-community-packages.sh "$release" \
   "$package_work/checksums.txt" "$package_work/rendered"
@@ -19,7 +19,7 @@ scripts/render-community-packages.sh "$release" \
 
 The rendered outputs are:
 
-- `homebrew/whodis.rb` for a dedicated `Alex9001/homebrew-whodis` tap
+- `homebrew/whodis.rb` for a dedicated `masterhej/homebrew-whodis` tap
 - `scoop/whodis.json` for a dedicated Scoop bucket or upstream submission
 - `nix/whodis.nix` for a Nix overlay or eventual nixpkgs submission
 
@@ -69,13 +69,16 @@ older images do not contain an update channel.
 
 CMake installs the source metadata as `net.cyberbrand.whodis.appdata.xml` for
 older AppImage catalog workers. Before a release, update its release version and
-date alongside `.github/RELEASE_NOTES.md`. The release workflow validates both
-metadata files, update information and zsync reconstruction, packaged ELF symbol
-ceilings (GLIBC 2.35, GLIBCXX 3.4.30, CXXABI 1.3.13), dependency resolution,
-relocatable runtime paths, and startup with `--headless-audit`. It also checks
-X11 and Wayland startup, captures visible X11 windows on Ubuntu 22.04 and
-24.04, and runs the pinned upstream AppImage catalog worker against the exact
-candidate bytes. These gates also run during non-publishing preflight.
+date alongside `.github/RELEASE_NOTES.md`. Packaging validates AppStream offline.
+The release workflow compares the packaged XML with the source and checks
+each screenshot in the checkout. It verifies update information, zsync
+reconstruction, packaged ELF symbol ceilings (GLIBC 2.35, GLIBCXX 3.4.30,
+CXXABI 1.3.13), dependency resolution and relocatable runtime paths.
+
+Startup checks cover `--headless-audit`, X11 and Wayland. On Ubuntu 22.04 and
+24.04, the X11 check waits for a nonblank frame before saving its screenshot.
+The pinned upstream AppImage catalog worker runs against the exact candidate
+bytes. These checks also run during non-publishing preflight.
 
 The catalog gate only tests a local candidate; it does not submit Whodis to
 AppImageHub. Any later listing submission must use the published stable release

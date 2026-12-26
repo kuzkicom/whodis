@@ -1785,7 +1785,7 @@ func printGuideTopics(writer io.Writer) {
 	for _, topic := range values {
 		fmt.Fprintf(writer, "  %-16s %s\n", topic.ID, topic.Summary)
 	}
-	fmt.Fprintln(writer, "\nFull documentation: https://github.com/Alex9001/whodis#readme")
+	fmt.Fprintln(writer, "\nFull documentation: https://github.com/masterhej/whodis#readme")
 }
 
 func printTaskUsage(writer io.Writer, task cliTask) {

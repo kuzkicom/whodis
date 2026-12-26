@@ -35,10 +35,52 @@ std::string details(const Object& parent, std::string_view key)
     return field ? ReportView::details(*field) : "";
 }
 
+std::string changeValues(const Object& change, std::string_view key)
+{
+    // Diff encodes each item of an array as canonical JSON. Show records on
+    // separate lines and decode their fields, keeping plain scalars intact.
+    std::vector<std::string> values;
+    for (const auto& value : getStringList(change, key)) {
+        if (value.starts_with('{')) {
+            if (const auto record = parseObject(value)) {
+                if (record->size() == 3 && getString(*record, "type") && getString(*record, "name") && getString(*record, "value")) {
+                    values.push_back(getStringOr(*record, "type") + "  " + getStringOr(*record, "name")
+                                     + "  " + getStringOr(*record, "value"));
+                } else {
+                    values.push_back(ReportView::details(*record));
+                }
+                continue;
+            }
+        }
+        values.push_back(value);
+    }
+    return joinStrings(values, "\n");
+}
+
 std::string canonical(const Object& report)
 {
     const auto* subject = getObject(report, "subject");
     return subject ? getStringOr(*subject, "canonical") : "";
+}
+
+std::vector<DataGridView::Row> groupedRows(std::vector<DataGridView::Row>& rows, const Array& groups)
+{
+    std::vector<DataGridView::Row> result;
+    for (const auto& entry : groups) {
+        const auto& section = object(entry);
+        DataGridView::Row group;
+        group.isGroup = true;
+        group.selectable = false;
+        group.cells = {{getStringOr(section, "name"), {}, {}, true}, {}, {}, {}};
+        for (const auto& item : array(section, "rows")) {
+            const auto index = asInt64(item);
+            if (index && *index >= 0 && std::size_t(*index) < rows.size())
+                group.children.emplace_back(std::move(rows[std::size_t(*index)]));
+        }
+        if (!group.children.empty())
+            result.emplace_back(std::move(group));
+    }
+    return result;
 }
 
 std::filesystem::path nativePath(const std::string& path)
@@ -121,20 +163,32 @@ SnapshotAuditDialog& SnapshotAuditDialog::open(OverlayStack& stack, UiContext& c
                                              EngineClient* engine, std::string token, PivotCallback onPivot)
 {
     auto dialog = std::unique_ptr<SnapshotAuditDialog>(
-        new SnapshotAuditDialog(stack, ctx, engine, std::move(token), std::move(onPivot)));
+        new SnapshotAuditDialog(stack, ctx, engine, std::move(token), std::move(onPivot), Mode::Tools));
     auto& audit = *dialog;
     stack.push(std::move(dialog), ctx);
     audit.refresh();
     return audit;
 }
 
+SnapshotAuditDialog& SnapshotAuditDialog::openChanges(OverlayStack& stack, UiContext& ctx,
+                                                     EngineClient& engine, std::string token)
+{
+    auto dialog = std::unique_ptr<SnapshotAuditDialog>(
+        new SnapshotAuditDialog(stack, ctx, &engine, std::move(token), {}, Mode::Changes));
+    auto& changes = *dialog;
+    stack.push(std::move(dialog), ctx);
+    changes.refresh();
+    return changes;
+}
+
 SnapshotAuditDialog::SnapshotAuditDialog(OverlayStack& stack, UiContext& ctx, EngineClient* engine,
-                                         std::string token, PivotCallback onPivot)
-    : ModalDialog(title), stack_(stack), ctx_(ctx), token_(std::move(token)), onPivot_(std::move(onPivot))
+                                         std::string token, PivotCallback onPivot, Mode mode)
+    : ModalDialog(mode == Mode::Changes ? "Changes since snapshot" : title)
+    , stack_(stack), ctx_(ctx), token_(std::move(token)), mode_(mode), onPivot_(std::move(onPivot))
     , tabs_(body.emplace<ClosableTabBar>()), pages_(body.emplace<StackBox>()), status_(body.emplace<Label>())
 {
     semanticId = "snapshotAuditDialog";
-    accessibleName = title;
+    accessibleName = heading.accessibleName;
     preferred = {980, 690};
     body.flexGrow = pages_.flexGrow = 1;
     tabs_.semanticId = "auditTabs";
@@ -143,11 +197,16 @@ SnapshotAuditDialog::SnapshotAuditDialog(OverlayStack& stack, UiContext& ctx, En
     status_.semanticId = "auditStatus";
     status_.wordWrap = true;
     status_.flexShrink = 0;
-    for (const auto* name : {"Snapshots", "Diff", "Policy Check"})
-        tabs_.addTab(name, {}, false);
-    buildSnapshots();
-    buildDiff();
-    buildCheck();
+    if (mode_ == Mode::Changes) {
+        tabs_.visible = false;
+        buildChanges();
+    } else {
+        for (const auto* name : {"Snapshots", "Diff", "Policy Check"})
+            tabs_.addTab(name, {}, false);
+        buildSnapshots();
+        buildDiff();
+        buildCheck();
+    }
 
     auto& close = buttonBar.emplace<Button>("Close", ButtonVariant::Primary);
     close.semanticId = "auditClose";
@@ -164,9 +223,14 @@ SnapshotAuditDialog::SnapshotAuditDialog(OverlayStack& stack, UiContext& ctx, En
     if (engine) {
         engine_ = nuski::WeakRef(*engine);
         keep(engine->responseReceived.connect(weak, &SnapshotAuditDialog::complete));
+        keep(engine->resultUnavailable.connect(weak, &SnapshotAuditDialog::expire));
+        keep(engine->engineUnavailable.connect(weak, [](SnapshotAuditDialog& self, const std::string& reason) {
+            self.expire(self.token_, reason);
+        }));
         keep(engine->requestFailed.connect(weak, [](SnapshotAuditDialog& self, const std::string& id,
-                                                    const std::string&, const std::string& message) {
-            self.finishRequest(id, message);
+                                                    const std::string& method, const std::string& message) {
+            if (self.finishRequest(id, message) && method == "snapshot.compatible" && self.scope_)
+                self.scope_->accessibleName = "This result cannot be compared.";
         }));
     }
 }
@@ -180,10 +244,25 @@ void SnapshotAuditDialog::onDismiss(UiContext& ctx)
 
 void SnapshotAuditDialog::cancelPending()
 {
-    if (pendingLiveDiff_ && !requestId_.empty())
+    if (cancelable_ && !requestId_.empty())
         engine_.invoke([&](EngineClient& engine) { engine.cancel(requestId_); });
     requestId_.clear();
-    pendingLiveDiff_ = false;
+    cancelable_ = false;
+}
+
+void SnapshotAuditDialog::expire(const std::string& token, const std::string& reason)
+{
+    if (token_.empty() || token_ != token)
+        return;
+    token_.clear();
+    save_->states.enabled = false;
+    if (mode_ == Mode::Changes) {
+        cancelPending();
+        pages_.states.enabled = true;
+        before_->states.enabled = label_->states.enabled = false;
+        scope_->accessibleName = "Run the lookup again to compare or save this result.";
+    }
+    status_.accessibleName = reason;
 }
 
 void SnapshotAuditDialog::paintChildren(Painter& painter, UiContext& ctx)
@@ -208,16 +287,21 @@ Button& SnapshotAuditDialog::action(Widget& parent, std::string id, std::string 
     return button;
 }
 
-void SnapshotAuditDialog::buildSnapshots()
+void SnapshotAuditDialog::addSaveControls(Widget& actions)
 {
-    auto& page = pages_.emplace<FlexBox>(Direction::Column, 8);
-    auto& actions = row(page);
     label_ = &actions.emplace<LineEdit>();
     label_->semanticId = "snapshotLabel";
     label_->accessibleName = label_->placeholder = "Optional snapshot label";
     label_->flexGrow = 1;
-    auto& save = action(actions, "saveSnapshot", "Save Active Result", &SnapshotAuditDialog::saveSnapshot);
-    save.states.enabled = !token_.empty();
+    save_ = &action(actions, "saveSnapshot", "Save Active Result", &SnapshotAuditDialog::saveSnapshot);
+    save_->states.enabled = !token_.empty();
+}
+
+void SnapshotAuditDialog::buildSnapshots()
+{
+    auto& page = pages_.emplace<FlexBox>(Direction::Column, 8);
+    auto& actions = row(page);
+    addSaveControls(actions);
     action(actions, "importSnapshot", "Import…", &SnapshotAuditDialog::importSnapshot);
     action(actions, "refreshSnapshots", "Refresh", &SnapshotAuditDialog::refresh);
 
@@ -266,16 +350,46 @@ void SnapshotAuditDialog::buildDiff()
     allow_->states.enabled = false;
     const auto weak = nuski::WeakRef(*this);
     keep(live_->toggled.connect(weak, [](SnapshotAuditDialog& self, bool live) {
+        self.clearDiff();
         self.after_->states.enabled = !live;
         self.allow_->states.enabled = live;
         self.allow_->setChecked(false);
     }));
     keep(before_->changed.connect(weak, [](SnapshotAuditDialog& self, std::size_t) {
+        self.clearDiff();
         self.allow_->setChecked(false);
     }));
+    keep(after_->changed.connect(weak, [](SnapshotAuditDialog& self, std::size_t) { self.clearDiff(); }));
     action(page, "runDiff", "Run Diff", &SnapshotAuditDialog::runDiff);
+    addDiffTable(page);
+}
+
+void SnapshotAuditDialog::buildChanges()
+{
+    auto& page = pages_.emplace<FlexBox>(Direction::Column, 8);
+    scope_ = &page.emplace<Label>("Finding compatible snapshots…");
+    scope_->semanticId = "changeScope";
+    scope_->wordWrap = true;
+    scope_->flexShrink = 0;
+    before_ = field(page, "diffBefore", "Baseline");
+    before_->states.enabled = false;
+    keep(before_->changed.connect(nuski::WeakRef(*this), [](SnapshotAuditDialog& self, std::size_t) {
+        if (!self.settingBaselines_)
+            self.compareActive();
+    }));
+    addDiffTable(page);
+    addSaveControls(row(page));
+    save_->states.enabled = false;
+    save_->tooltip = "Save the displayed lookup as a new local snapshot.";
+}
+
+void SnapshotAuditDialog::addDiffTable(Widget& page)
+{
     diff_ = table(page, "diffTable", "Snapshot changes", {
-        {"Path", 4}, {"Change", 2}, {"Before", 5}, {"After", 5}});
+        {mode_ == Mode::Changes ? "Field" : "Path", 4}, {"Change", 2}, {"Before", 5}, {"After", 5}});
+    copy_ = &action(row(page), "copyChanges", "Copy change summary", &SnapshotAuditDialog::copyChanges);
+    copy_->tooltip = "Copy only change counts by section. Names, values and warning details are omitted.";
+    copy_->states.enabled = false;
 }
 
 void SnapshotAuditDialog::buildCheck()
@@ -300,7 +414,7 @@ void SnapshotAuditDialog::buildCheck()
     checks_->flexGrow = 3;
 }
 
-void SnapshotAuditDialog::begin(const std::function<std::string(EngineClient&)>& send, bool live)
+void SnapshotAuditDialog::begin(const std::function<std::string(EngineClient&)>& send, bool cancelable)
 {
     if (!requestId_.empty())
         return;
@@ -308,7 +422,7 @@ void SnapshotAuditDialog::begin(const std::function<std::string(EngineClient&)>&
         status_.accessibleName = "Engine unavailable.";
         return;
     }
-    pendingLiveDiff_ = live;
+    cancelable_ = cancelable;
     tabs_.states.enabled = pages_.states.enabled = false;
     status_.accessibleName = "Working…";
 }
@@ -318,7 +432,7 @@ bool SnapshotAuditDialog::finishRequest(const std::string& id, const std::string
     if (id.empty() || id != requestId_)
         return false;
     requestId_.clear();
-    pendingLiveDiff_ = false;
+    cancelable_ = false;
     tabs_.states.enabled = pages_.states.enabled = true;
     status_.accessibleName = status;
     if (ctx_.window)
@@ -328,6 +442,10 @@ bool SnapshotAuditDialog::finishRequest(const std::string& id, const std::string
 
 void SnapshotAuditDialog::refresh()
 {
+    if (mode_ == Mode::Changes) {
+        begin([&](EngineClient& engine) { return engine.request("snapshot.compatible", {{"token", token_}}); }, true);
+        return;
+    }
     begin(&EngineClient::requestSnapshotList);
 }
 
@@ -421,8 +539,62 @@ void SnapshotAuditDialog::runDiff()
                   {"allow_custom_endpoints", live && allow_->states.checked}};
     if (!live)
         params["after"] = after_->currentData();
-    diff_->setRows({});
+    clearDiff();
     begin([&](EngineClient& engine) { return engine.requestDiff(params); }, live);
+}
+
+void SnapshotAuditDialog::clearDiff()
+{
+    diff_->setRows({});
+    brief_.clear();
+    copy_->states.enabled = false;
+    status_.accessibleName.clear();
+}
+
+void SnapshotAuditDialog::copyChanges()
+{
+    if (!brief_.empty()) {
+        ctx_.copy(brief_);
+        status_.accessibleName = "Copied a privacy-redacted summary. " + brief_.substr(0, brief_.find('\n'));
+    }
+}
+
+void SnapshotAuditDialog::compareActive()
+{
+    const auto id = before_->currentData();
+    if (token_.empty() || id.empty() || !requestId_.empty())
+        return;
+    clearDiff();
+    begin([&](EngineClient& engine) { return engine.requestCheck({{"token", token_}, {"against", id}}); });
+}
+
+void SnapshotAuditDialog::populateBaselines(const Object& payload)
+{
+    scope_->accessibleName = getStringOr(payload, "scope");
+    std::vector<std::string> names, ids;
+    for (const auto& entry : array(payload, "snapshots")) {
+        const auto& item = object(entry);
+        const auto id = getStringOr(item, "id");
+        if (id.empty())
+            continue;
+        const auto label = getStringOr(item, "label");
+        auto date = getStringOr(item, "created_at");
+        if (date.size() >= 20 && date[10] == 'T' && date.ends_with('Z'))
+            date = date.substr(0, 10) + " " + date.substr(11, 8) + " UTC";
+        names.push_back(date + "  ·  " + (label.empty() ? id : label));
+        ids.push_back(id);
+    }
+    settingBaselines_ = true;
+    before_->setOptions(std::move(names), std::move(ids));
+    settingBaselines_ = false;
+    save_->states.enabled = !token_.empty();
+    before_->states.enabled = before_->count() > 0;
+    if (before_->count() == 0) {
+        clearDiff();
+        status_.accessibleName = "No compatible snapshot. Save this result to compare it with a future lookup.";
+        return;
+    }
+    compareActive();
 }
 
 void SnapshotAuditDialog::loadPolicy()
@@ -454,6 +626,10 @@ void SnapshotAuditDialog::runCheck()
         return;
     }
     Object params{{"scrutiny", scrutiny_->currentText()}};
+    if (source_->currentData().empty() && token_.empty()) {
+        status_.accessibleName = "Run the lookup again or choose a saved snapshot.";
+        return;
+    }
     if (source_->currentData().empty())
         params["token"] = token_;
     else
@@ -473,6 +649,13 @@ void SnapshotAuditDialog::complete(const std::string& id, const std::string& met
     const auto& payload = object(value);
     if (method == "snapshot.list") {
         populateList(array(payload, "snapshots"));
+    } else if (method == "snapshot.compatible") {
+        populateBaselines(payload);
+    } else if (method == "snapshot.save" && mode_ == Mode::Changes) {
+        // Keep the selected comparison intact. A newly saved baseline would
+        // otherwise immediately be compared with the very same observation.
+        save_->states.enabled = label_->states.enabled = false;
+        status_.accessibleName = "Snapshot saved. Run this lookup again to compare a future result.";
     } else if (method == "snapshot.show") {
         const auto* batch = getObject(payload, "batch");
         if (batch)
@@ -489,7 +672,12 @@ void SnapshotAuditDialog::complete(const std::string& id, const std::string& met
         else
             status_.accessibleName = error;
     } else if (method == "diff.run") {
-        displayDiff(payload);
+        displayDiff(payload, getObject(payload, "display"));
+    } else if (method == "check.run" && mode_ == Mode::Changes) {
+        if (const auto* changes = getObject(payload, "changes"))
+            displayDiff(*changes, getObject(payload, "display"));
+        else
+            status_.accessibleName = "Comparison unavailable. No change set was returned.";
     } else if (method == "check.run") {
         displayCheck(payload);
     } else {
@@ -499,6 +687,7 @@ void SnapshotAuditDialog::complete(const std::string& id, const std::string& met
 
 void SnapshotAuditDialog::populateList(const Array& snapshots)
 {
+    clearDiff();
     std::vector<std::string> names, ids;
     for (const auto& entry : snapshots) {
         const auto& item = object(entry);
@@ -557,7 +746,7 @@ void SnapshotAuditDialog::showReport()
         result_->setReportItem({{"input", report_->currentText()}, {"report", reports_[index]}});
 }
 
-void SnapshotAuditDialog::displayDiff(const Object& payload)
+void SnapshotAuditDialog::displayDiff(const Object& payload, const Object* display)
 {
     std::vector<DataGridView::Row> rows;
     // DataGridView chooses text contrast against the cell color, so resolve alpha first.
@@ -565,12 +754,28 @@ void SnapshotAuditDialog::displayDiff(const Object& payload)
     const auto after = nuski::blend({20, 177, 80, 60}, ctx_.theme.surface);
     for (const auto& entry : array(payload, "changes")) {
         const auto& change = object(entry);
-        rows.push_back({{{getStringOr(change, "path")}, {getStringOr(change, "kind")},
-                         {details(change, "before"), {}, before},
-                         {details(change, "after"), {}, after}}});
+        const auto path = getStringOr(change, "path");
+        const auto field = mode_ == Mode::Changes ? ReportView::fieldLabel(path.substr(path.rfind('/') + 1)) : path;
+        rows.push_back({{{field, path}, {getStringOr(change, "kind")},
+                         {changeValues(change, "before"), {}, before},
+                         {changeValues(change, "after"), {}, after}}});
     }
-    diff_->setRows(std::move(rows));
-    status_.accessibleName = std::to_string(diff_->rowCount()) + " changes  " + details(payload, "warnings");
+    const auto count = rows.size();
+    if (display && !array(*display, "groups").empty())
+        diff_->setTreeRows(groupedRows(rows, array(*display, "groups")));
+    else
+        diff_->setRows(std::move(rows));
+    const auto warnings = details(payload, "warnings");
+    brief_ = display ? getStringOr(*display, "brief") : "";
+    copy_->states.enabled = !brief_.empty();
+    auto summary = display ? getStringOr(*display, "summary") : "";
+    if (summary.empty()) {
+        if (!warnings.empty())
+            summary = "Comparison incomplete.";
+        else
+            summary = count ? std::to_string(count) + " changes." : "No material changes.";
+    }
+    status_.accessibleName = warnings.empty() ? summary : summary + "  " + warnings;
 }
 
 void SnapshotAuditDialog::displayCheck(const Object& payload)

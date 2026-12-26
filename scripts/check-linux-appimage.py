@@ -18,6 +18,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from xml.etree import ElementTree
 
 
 LIMITS = {'GLIBC': (2, 35), 'GLIBCXX': (3, 4, 30), 'CXXABI': (1, 3, 13)}
@@ -141,15 +142,19 @@ def launch(appimage, state, evidence):
                     require(process.poll() is None, 'AppImage exited after showing its window')
                     window = visible_window(process, environment)
                     require(window is not None, 'Whodis main window disappeared')
-                    subprocess.run(['import', '-window', window['window_id'],
-                                    str(evidence / 'main-window.png')],
+                    screenshot = str(evidence / 'main-window.png')
+                    subprocess.run(['import', '-window', window['window_id'], screenshot],
                                    check=True, env=environment, timeout=20)
+                    # X11 can map a blank window well before the first paint.
+                    window['colors'] = int(output('identify', '-format', '%k', screenshot, env=environment))
+                    if window['colors'] <= 1:
+                        continue
                     subprocess.run(['import', '-window', 'root', str(evidence / 'desktop.png')],
                                    check=True, env=environment, timeout=20)
                     (evidence / 'window.json').write_text(json.dumps(window, indent=2) + '\n')
                     return
                 time.sleep(0.1)
-            raise ValueError('No visible Whodis main window appeared within 30 seconds')
+            raise ValueError('No visible, nonblank Whodis main window appeared within 30 seconds')
         finally:
             try:
                 os.killpg(process.pid, signal.SIGTERM)
@@ -160,6 +165,21 @@ def launch(appimage, state, evidence):
             except subprocess.TimeoutExpired:
                 os.killpg(process.pid, signal.SIGKILL)
                 process.wait(timeout=5)
+
+
+def check_appstream(root, repo):
+    packaged = root / 'usr/share/metainfo/net.cyberbrand.whodis.appdata.xml'
+    source = repo / 'desktop/packaging/net.cyberbrand.whodis.metainfo.xml'
+    require(packaged.read_bytes() == source.read_bytes(), 'AppImage metadata differs from the validated source')
+    images = ElementTree.parse(source).findall('./screenshots/screenshot/image')
+    require(images, 'AppImage metadata has no screenshots')
+    for image in images:
+        url = (image.text or '').strip()
+        name = url.rsplit('/', 1)[-1]
+        require(url == f'https://raw.githubusercontent.com/masterhej/whodis/main/docs/{name}' and name.endswith('.png'),
+                f'Unexpected screenshot location: {url}')
+        with (repo / 'docs' / name).open('rb') as stream:
+            require(stream.read(8) == b'\x89PNG\r\n\x1a\n', f'Invalid PNG screenshot: {name}')
 
 
 def verify(appimage, evidence):
@@ -175,6 +195,7 @@ def verify(appimage, evidence):
                 subprocess.run([str(appimage), '--appimage-extract'], cwd=stage,
                                check=True, stdout=log, stderr=log, timeout=120,
                                env={k: v for k, v in os.environ.items() if k != 'APPIMAGE_EXTRACT_AND_RUN'})
+            check_appstream(stage / 'squashfs-root', Path(__file__).resolve().parents[1])
             report['elf_count'] = inspect_elf(stage / 'squashfs-root', evidence / 'elf-audit.json')
             state = stage / 'isolated-home'
             state.mkdir()

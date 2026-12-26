@@ -69,23 +69,33 @@ need the whole story.
 - **[Compact 14-second in-repo demo](docs/media/whodis-demo-14s.mp4)** —
   [video provenance and music license](docs/media/whodis-demo-14s.md).
 
-## What's new in v2.8
+## What's new in v2.9
+
+- **Compare a lookup offline** with **Changes**. Whodis starts with the newest
+  compatible snapshot and lets you pick an older one.
+  [Save your first baseline](#snapshots-change-detection-and-policy-checks).
+- **Review what changed** in registration, DNS, certificates and services.
+  **Copy change summary** copies only the outcome and counts by section.
+- **Spot incomplete results** in the CLI, Markdown and desktop. Whodis now
+  distinguishes a provider failure or a settings mismatch from a complete
+  comparison with no material changes.
+
+The desktop now uses Nuski v0.4.0. Whodis retains Report Schema v6 and Desktop
+Engine Protocol v6 with v5 fallback.
+
+### Also available since v2.8
 
 - **Preview a lookup** with [`--dry-run`](#preview-a-lookup) or **Privacy preview**
   in the desktop app. See which services a lookup could contact, what it
   could write locally, and whether you can save a snapshot.
-- **Choose your desktop appearance** in **View → Appearance…**. The Nuski
-  v0.3.0 workbench defaults to the Desktop interface, Compact buttons,
+- **Choose your desktop appearance** in **View → Appearance…**. The
+  workbench defaults to the Desktop interface, Compact buttons,
   Standard density, and your system color scheme.
 - **Share results** with consistent redaction across the CLI, bundles, and
   desktop exports. Desktop results remain readable after the export cache
   expires.
 - **Install on Arch or Artix** with prebuilt desktop packages for x86_64
   and aarch64 from the [release page](https://github.com/masterhej/whodis/releases/latest).
-
-The [v2.7 release](https://github.com/masterhej/whodis/releases/tag/v2.7.0)
-introduced the native Nuski workbench. Whodis v2.8 retains Report Schema v6
-and Desktop Engine Protocol v6 with v5 fallback.
 
 ## One target. The answer you need
 
@@ -175,7 +185,7 @@ through a multi-tab workbench with an inline DNS Query strip, `Ctrl+K` Command
 Palette, Side-by-Side Tab Comparison, Snapshots/Diff/Policy Check dialogs, and
 a streaming Batch Lookup window.
 
-Use **View → Appearance…** to preview Nuski v0.3.0 interface styles, button
+Use **View → Appearance…** to preview Nuski v0.4.0 interface styles, button
 styles, color schemes, and density across your open windows. **Save** keeps
 the settings for your next session. **Esc** cancels the preview.
 
@@ -284,7 +294,7 @@ Download `whodis-gui` from the
 - **Arch and Artix Linux** users can download a prebuilt
   `whodis-gui-<pkgver>-1-<arch>.pkg.tar.zst` for `x86_64` or `aarch64`.
   The package has no systemd dependency. From the download directory, run
-  `sudo pacman -U ./whodis-gui-2.8.0-1-x86_64.pkg.tar.zst` with the filename
+  `sudo pacman -U ./whodis-gui-2.9.0-1-x86_64.pkg.tar.zst` with the filename
   you downloaded.
 - **Windows:** use the per-user NSIS setup executable or portable ZIP (`amd64` / `arm64`).
 - **macOS:** open the universal DMG (`x86_64` + Apple Silicon `arm64`) and drag
@@ -556,6 +566,19 @@ resume entries. Existing entries stay unchanged.
 
 ## Snapshots, change detection, and policy checks
 
+In the desktop app, run a single lookup and select **Changes**
+on the toolbar or **Tools → Changes Since Snapshot…**. If you have no matching
+snapshot, give the result an optional label and choose **Save Active Result**.
+Next time, run the same lookup and open **Changes**. Select an older baseline
+from the list to compare against a different date.
+
+Whodis matches the target, operation and lookup settings, including DNS
+record types and resolvers. The comparison uses the result already on screen.
+**Copy change summary** copies the outcome and counts by section. Names,
+paths, before and after values, and error details stay out of the clipboard.
+If the result expires, close the dialog and choose **Run Again** on the
+toolbar. This starts a new lookup using your current settings.
+
 Eligible local observations can be saved as snapshots. Dedicated API-token and
 TSIG-secret fields, raw DNS packets, request IDs, and timings are removed before
 storage. Snapshot eligibility excludes transfers, remote or path diagnoses,
@@ -576,9 +599,11 @@ the snapshot, opt in explicitly with `whodis diff production --live
 --allow-snapshot-endpoints`.
 
 Diffs are semantic and deterministic: record ordering and TTL churn are ignored
-unless `--include-ttl` is requested. A provider failure makes its section
-uncertain instead of manufacturing a removal. Exit status `5` means material
-changes were found; `6` means the comparison was incomplete.
+unless `--include-ttl` is requested. A provider failure marks its section
+uncertain. A scope mismatch means the results cannot be compared.
+Exit status `5` means material changes were found, even if another section
+is incomplete. Status `6` means a warning prevented a conclusive comparison
+and no changes were confirmed.
 
 `whodis check` turns the same reports into CI- and monitoring-friendly policy
 results:

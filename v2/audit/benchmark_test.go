@@ -33,11 +33,20 @@ func BenchmarkEvaluateThousandReports(b *testing.B) {
 }
 
 func BenchmarkFileStoreListWarm(b *testing.B) {
+	benchmarkFileStoreList(b, false)
+}
+
+func BenchmarkFileStoreListCompatibleWarm(b *testing.B) {
+	benchmarkFileStoreList(b, true)
+}
+
+func benchmarkFileStoreList(b *testing.B, compatible bool) {
 	store, err := NewFileStore(b.TempDir())
 	if err != nil {
 		b.Fatal(err)
 	}
 	const count = 200
+	var current Snapshot
 	base := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 	for index := 0; index < count; index++ {
 		request := whodis.Request{Operation: whodis.OperationInspect, Target: "example.test"}
@@ -53,6 +62,7 @@ func BenchmarkFileStoreListWarm(b *testing.B) {
 		}
 		snapshot.ID = fmt.Sprintf("snap_20260101T%02d%02d%02dZ_%08x", index/3600, (index/60)%60, index%60, index+1)
 		snapshot.CreatedAt = base.Add(time.Duration(index) * time.Second)
+		current = snapshot
 		if _, putErr := store.Put(snapshot); putErr != nil {
 			b.Fatal(putErr)
 		}
@@ -61,10 +71,14 @@ func BenchmarkFileStoreListWarm(b *testing.B) {
 		b.Fatalf("warm setup List() = (len=%d, err=%v), want %d", len(items), listErr, count)
 	}
 
+	list := store.List
+	if compatible {
+		list = func() ([]Metadata, error) { return store.ListCompatible(b.Context(), current) }
+	}
 	b.ReportAllocs()
 	b.ResetTimer()
 	for index := 0; index < b.N; index++ {
-		items, listErr := store.List()
+		items, listErr := list()
 		if listErr != nil || len(items) != count {
 			b.Fatalf("List() = (len=%d, err=%v), want %d", len(items), listErr, count)
 		}

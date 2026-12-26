@@ -12,6 +12,20 @@ checker = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(checker)
 
 
+class AppStreamTest(unittest.TestCase):
+    def test_packaged_metadata_matches_source_and_local_screenshots(self):
+        repo = Path(__file__).resolve().parents[1]
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            packaged = root / 'usr/share/metainfo/net.cyberbrand.whodis.appdata.xml'
+            packaged.parent.mkdir(parents=True)
+            packaged.write_bytes((repo / 'desktop/packaging/net.cyberbrand.whodis.metainfo.xml').read_bytes())
+            checker.check_appstream(root, repo)
+            packaged.write_text('<component/>')
+            with self.assertRaisesRegex(ValueError, 'differs'):
+                checker.check_appstream(root, repo)
+
+
 class VisibleWindowTest(unittest.TestCase):
     def setUp(self):
         self.process = SimpleNamespace(pid=40)
@@ -33,6 +47,19 @@ class VisibleWindowTest(unittest.TestCase):
         window = self.find_window()
         self.getpgid.assert_called_once_with(42)
         self.assertEqual(window['pid'], 42)
+
+    def test_launch_retries_a_blank_first_frame(self):
+        with tempfile.TemporaryDirectory() as tmp, \
+                patch.dict(checker.os.environ, {'DISPLAY': ':99'}), \
+                patch.object(checker.subprocess, 'Popen') as spawn, \
+                patch.object(checker.subprocess, 'run') as capture, \
+                patch.object(checker.os, 'killpg', create=True), \
+                patch.object(checker.time, 'sleep'), \
+                patch.object(checker, 'visible_window', return_value={'window_id': '123'}), \
+                patch.object(checker, 'output', side_effect=['1', '1540']):
+            spawn.return_value.poll.return_value = None
+            checker.launch('Whodis.AppImage', Path(tmp), Path(tmp))
+            self.assertEqual([call.args[0][2] for call in capture.call_args_list], ['123', '123', 'root'])
 
     def test_window_in_other_process_group_rejected(self):
         self.getpgid.return_value = 99

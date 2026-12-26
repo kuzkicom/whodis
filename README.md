@@ -69,30 +69,33 @@ need the whole story.
 - **[Compact 14-second in-repo demo](docs/media/whodis-demo-14s.mp4)** —
   [video provenance and music license](docs/media/whodis-demo-14s.md).
 
-## In development
+## What's new in v2.9
 
-Select **Changes** after a desktop lookup to compare it with a saved
-snapshot. Whodis picks the newest compatible baseline, groups changes by
-section and lets you copy a privacy-redacted summary. This comparison
-works offline. [See how to save your first baseline](#snapshots-change-detection-and-policy-checks).
+- **Compare a lookup offline** with **Changes**. Whodis starts with the newest
+  compatible snapshot and lets you pick an older one.
+  [Save your first baseline](#snapshots-change-detection-and-policy-checks).
+- **Review what changed** in registration, DNS, certificates and services.
+  **Copy change summary** copies only the outcome and counts by section.
+- **Spot incomplete results** in the CLI, Markdown and desktop. Whodis now
+  distinguishes a provider failure or a settings mismatch from a complete
+  comparison with no material changes.
 
-## What's new in v2.8
+The desktop now uses Nuski v0.4.0. Whodis retains Report Schema v6 and Desktop
+Engine Protocol v6 with v5 fallback.
+
+### Also available since v2.8
 
 - **Preview a lookup** with [`--dry-run`](#preview-a-lookup) or **Privacy preview**
   in the desktop app. See which services a lookup could contact, what it
   could write locally, and whether you can save a snapshot.
-- **Choose your desktop appearance** in **View → Appearance…**. The Nuski
-  v0.3.0 workbench defaults to the Desktop interface, Compact buttons,
+- **Choose your desktop appearance** in **View → Appearance…**. The
+  workbench defaults to the Desktop interface, Compact buttons,
   Standard density, and your system color scheme.
 - **Share results** with consistent redaction across the CLI, bundles, and
   desktop exports. Desktop results remain readable after the export cache
   expires.
 - **Install on Arch or Artix** with prebuilt desktop packages for x86_64
   and aarch64 from the [release page](https://github.com/masterhej/whodis/releases/latest).
-
-The [v2.7 release](https://github.com/masterhej/whodis/releases/tag/v2.7.0)
-introduced the native Nuski workbench. Whodis v2.8 retains Report Schema v6
-and Desktop Engine Protocol v6 with v5 fallback.
 
 ## One target. The answer you need
 
@@ -291,7 +294,7 @@ Download `whodis-gui` from the
 - **Arch and Artix Linux** users can download a prebuilt
   `whodis-gui-<pkgver>-1-<arch>.pkg.tar.zst` for `x86_64` or `aarch64`.
   The package has no systemd dependency. From the download directory, run
-  `sudo pacman -U ./whodis-gui-2.8.0-1-x86_64.pkg.tar.zst` with the filename
+  `sudo pacman -U ./whodis-gui-2.9.0-1-x86_64.pkg.tar.zst` with the filename
   you downloaded.
 - **Windows:** use the per-user NSIS setup executable or portable ZIP (`amd64` / `arm64`).
 - **macOS:** open the universal DMG (`x86_64` + Apple Silicon `arm64`) and drag
@@ -563,7 +566,7 @@ resume entries. Existing entries stay unchanged.
 
 ## Snapshots, change detection, and policy checks
 
-In the desktop development build, run a single lookup and select **Changes**
+In the desktop app, run a single lookup and select **Changes**
 on the toolbar or **Tools → Changes Since Snapshot…**. If you have no matching
 snapshot, give the result an optional label and choose **Save Active Result**.
 Next time, run the same lookup and open **Changes**. Select an older baseline

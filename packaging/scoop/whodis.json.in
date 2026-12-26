@@ -5,11 +5,11 @@
   "license": "MIT",
   "architecture": {
     "64bit": {
-      "url": "https://github.com/Alex9001/whodis/releases/download/v@VERSION@/whodis_windows_amd64.zip",
+      "url": "https://github.com/masterhej/whodis/releases/download/v@VERSION@/whodis_windows_amd64.zip",
       "hash": "@WINDOWS_AMD64_SHA256@"
     },
     "arm64": {
-      "url": "https://github.com/Alex9001/whodis/releases/download/v@VERSION@/whodis_windows_arm64.zip",
+      "url": "https://github.com/masterhej/whodis/releases/download/v@VERSION@/whodis_windows_arm64.zip",
       "hash": "@WINDOWS_ARM64_SHA256@"
     }
   },

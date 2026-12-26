@@ -63,9 +63,9 @@ prerelease because automatic AUR publication deliberately ignores prerelease
 tags.
 
 ```bash
-release_tag="$(gh release view --repo Alex9001/whodis --json tagName --jq .tagName)"
+release_tag="$(gh release view --repo masterhej/whodis --json tagName --jq .tagName)"
 release_version=${release_tag#v}
-gh release view "$release_tag" --repo Alex9001/whodis
+gh release view "$release_tag" --repo masterhej/whodis
 ```
 
 Confirm that both package names are available:
@@ -98,7 +98,7 @@ git clone -c core.sshCommand='ssh -i ~/.ssh/aur_whodis -o IdentitiesOnly=yes' \
   ssh://aur@aur.archlinux.org/whodis-gui.git ../whodis-gui-aur
 
 aur_release_dir="$(mktemp -d)"
-gh release download "$release_tag" --repo Alex9001/whodis \
+gh release download "$release_tag" --repo masterhej/whodis \
   --pattern "whodis_${release_version}_source.tar.gz" \
   --pattern checksums.txt \
   --dir "$aur_release_dir"
@@ -191,8 +191,8 @@ Only after both initial pushes are live, store the private key as an encrypted
 GitHub Actions secret:
 
 ```bash
-gh secret set AUR_KEY --repo Alex9001/whodis < ~/.ssh/aur_whodis
-gh secret list --repo Alex9001/whodis
+gh secret set AUR_KEY --repo masterhej/whodis < ~/.ssh/aur_whodis
+gh secret list --repo masterhej/whodis
 ```
 
 Future stable tags update both repositories through `scripts/publish-aur.sh`
@@ -220,7 +220,7 @@ let CI finish. Do not advertise a package before its page is live.
 - **Metadata rejected:** regenerate `.SRCINFO`, commit both metadata files, and
   push normally.
 - **Compromised key:** remove it from the AUR account, run
-  `gh secret delete AUR_KEY --repo Alex9001/whodis`, create and register a new
+  `gh secret delete AUR_KEY --repo masterhej/whodis`, create and register a new
   dedicated key, and replace the secret.
 - **Failed update:** do not move an existing release tag or force-push AUR.
   Correct the package and publish a new patch release.

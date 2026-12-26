@@ -48,12 +48,14 @@ desktop="$app_dir/usr/share/applications/net.cyberbrand.whodis.desktop"
 metadata="$app_dir/usr/share/metainfo/net.cyberbrand.whodis.appdata.xml"
 desktop-file-validate "$desktop"
 appstreamcli validate --no-net "$metadata"
+# The plugin otherwise repeats validation online and fails on screenshot-host
+# outages. check-linux-appimage.py verifies the packaged XML and local images.
 
 output="$output_dir/whodis-gui-${version}-${release_arch}.AppImage"
 channel=latest
 case "$version" in *-*) channel="v$version" ;; esac
 update_information="gh-releases-zsync|masterhej|whodis|$channel|whodis-gui-*-${release_arch}.AppImage.zsync"
-NO_STRIP=1 LDAI_VERSION="$version" LDAI_OUTPUT="$output" LDAI_UPDATE_INFORMATION="$update_information" "$linuxdeploy" \
+NO_STRIP=1 LDAI_NO_APPSTREAM=1 LDAI_VERSION="$version" LDAI_OUTPUT="$output" LDAI_UPDATE_INFORMATION="$update_information" "$linuxdeploy" \
     --appdir "$app_dir" \
     --desktop-file "$desktop" \
     --icon-file "$app_dir/usr/share/icons/hicolor/512x512/apps/net.cyberbrand.whodis.png" \

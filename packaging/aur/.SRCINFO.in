@@ -2,7 +2,7 @@ pkgbase = whodis
 	pkgdesc = Evidence-backed domain investigation with RDAP, WHOIS, RWhois, and DNS
 	pkgver = @PKGVER@
 	pkgrel = 1
-	url = https://github.com/Alex9001/whodis
+	url = https://github.com/masterhej/whodis
 	arch = x86_64
 	arch = aarch64
 	license = MIT
@@ -10,7 +10,7 @@ pkgbase = whodis
 	makedepends = go
 	depends = glibc
 	options = !lto
-	source = whodis_@PKGVER@_source.tar.gz::https://github.com/Alex9001/whodis/releases/download/v@PKGVER@/whodis_@PKGVER@_source.tar.gz
+	source = whodis_@PKGVER@_source.tar.gz::https://github.com/masterhej/whodis/releases/download/v@PKGVER@/whodis_@PKGVER@_source.tar.gz
 	sha256sums = @SHA256@
 
 pkgname = whodis

@@ -2,7 +2,7 @@ pkgbase = whodis-gui
 	pkgdesc = Native interface for evidence-backed domain investigation with Whodis
 	pkgver = @PKGVER@
 	pkgrel = 1
-	url = https://github.com/Alex9001/whodis
+	url = https://github.com/masterhej/whodis
 	arch = x86_64
 	arch = aarch64
 	license = MIT
@@ -14,8 +14,8 @@ pkgbase = whodis-gui
 	depends = gcc-libs
 	depends = glibc
 	options = !lto
-	source = whodis_@PKGVER@_source.tar.gz::https://github.com/Alex9001/whodis/releases/download/v@PKGVER@/whodis_@PKGVER@_source.tar.gz
-	source = git+https://github.com/cyberfracture/nuski.git#commit=e80d46a365995b9e04777ab73ed5ae8fe6312b04
+	source = whodis_@PKGVER@_source.tar.gz::https://github.com/masterhej/whodis/releases/download/v@PKGVER@/whodis_@PKGVER@_source.tar.gz
+	source = git+https://github.com/cyberfracture/nuski.git#commit=a93aa02824e3b545f38380766710d95f375a58ec
 	sha256sums = @SHA256@
 	sha256sums = SKIP
 

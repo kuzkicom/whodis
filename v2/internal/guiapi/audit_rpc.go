@@ -84,6 +84,8 @@ func (server *Server) handleAuditRPC(rpcRequest request) {
 	switch rpcRequest.Method {
 	case "snapshot.list":
 		server.handleSnapshotList(rpcRequest.ID, store)
+	case "snapshot.compatible":
+		server.handleCompatible(rpcRequest.ID, rpcRequest.Params, store)
 	case "snapshot.save":
 		server.handleSnapshotSave(rpcRequest.ID, rpcRequest.Params, store)
 	case "snapshot.show":
@@ -121,16 +123,11 @@ func (server *Server) handleSnapshotSave(id json.RawMessage, payload json.RawMes
 		server.writeError(id, -32602, err.Error(), nil)
 		return
 	}
-	stored, ok := server.loadResult(params.Token)
-	if !ok || stored.reportBatch == nil {
+	_, snapshot, err := server.activeSnapshot(params.Token, params.Label)
+	if errors.Is(err, errResultUnavailable) {
 		server.resultUnavailable(id, params.Token)
 		return
 	}
-	if len(stored.requests) == 0 || len(stored.requests) != len(stored.reportBatch.Reports) {
-		server.writeError(id, -32602, "stored result does not retain replayable requests", nil)
-		return
-	}
-	snapshot, err := audit.NewSnapshot(stored.requests, *stored.reportBatch, audit.GeneratorInfo{Name: "whodis-gui-engine", Version: server.version}, params.Label)
 	if err != nil {
 		server.writeError(id, -32602, err.Error(), nil)
 		return
@@ -290,7 +287,10 @@ func (server *Server) writeDiff(id json.RawMessage, before, after audit.Snapshot
 		server.writeError(id, -32602, err.Error(), nil)
 		return
 	}
-	server.writeResult(id, changes)
+	server.writeResult(id, struct {
+		audit.ChangeSet
+		Display *changeDisplay `json:"display,omitempty"`
+	}{changes, server.describeChanges(&changes)})
 }
 
 func (server *Server) replaySnapshot(ctx context.Context, before audit.Snapshot, allowCustomEndpoints bool) (audit.Snapshot, error) {
@@ -345,7 +345,10 @@ func (server *Server) handleCheckRun(id json.RawMessage, payload json.RawMessage
 		server.writeError(id, -32602, err.Error(), nil)
 		return
 	}
-	server.writeResult(id, report)
+	server.writeResult(id, struct {
+		audit.CheckReport
+		Display *changeDisplay `json:"display,omitempty"`
+	}{report, server.describeChanges(changes)})
 }
 
 func (server *Server) checkInput(params checkRunParams, store *audit.FileStore) (whodis.BatchReport, *audit.Snapshot, error) {
@@ -361,21 +364,18 @@ func (server *Server) checkInput(params checkRunParams, store *audit.FileStore) 
 		}
 		return snapshot.Batch, &snapshot, nil
 	}
-	stored, ok := server.loadResult(params.Token)
-	if !ok || stored.reportBatch == nil {
-		return whodis.BatchReport{}, nil, errResultUnavailable
-	}
 	if params.Against == "" {
+		stored, ok := server.loadResult(params.Token)
+		if !ok || stored.reportBatch == nil {
+			return whodis.BatchReport{}, nil, errResultUnavailable
+		}
 		return *stored.reportBatch, nil, nil
 	}
-	if len(stored.requests) == 0 || len(stored.requests) != len(stored.reportBatch.Reports) {
-		return whodis.BatchReport{}, nil, fmt.Errorf("stored result does not retain replayable requests")
-	}
-	snapshot, err := audit.NewSnapshot(stored.requests, *stored.reportBatch, audit.GeneratorInfo{Name: "whodis-gui-engine", Version: server.version}, "")
+	batch, snapshot, err := server.activeSnapshot(params.Token, "")
 	if err != nil {
 		return whodis.BatchReport{}, nil, err
 	}
-	return *stored.reportBatch, &snapshot, nil
+	return batch, &snapshot, nil
 }
 
 func (server *Server) checkChanges(against string, current *audit.Snapshot, store *audit.FileStore) (*audit.ChangeSet, error) {

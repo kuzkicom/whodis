@@ -69,6 +69,13 @@ need the whole story.
 - **[Compact 14-second in-repo demo](docs/media/whodis-demo-14s.mp4)** —
   [video provenance and music license](docs/media/whodis-demo-14s.md).
 
+## In development
+
+Select **Changes** after a desktop lookup to compare it with a saved
+snapshot. Whodis picks the newest compatible baseline, groups changes by
+section and lets you copy a privacy-redacted summary. This comparison
+works offline. [See how to save your first baseline](#snapshots-change-detection-and-policy-checks).
+
 ## What's new in v2.8
 
 - **Preview a lookup** with [`--dry-run`](#preview-a-lookup) or **Privacy preview**
@@ -175,7 +182,7 @@ through a multi-tab workbench with an inline DNS Query strip, `Ctrl+K` Command
 Palette, Side-by-Side Tab Comparison, Snapshots/Diff/Policy Check dialogs, and
 a streaming Batch Lookup window.
 
-Use **View → Appearance…** to preview Nuski v0.3.0 interface styles, button
+Use **View → Appearance…** to preview Nuski v0.4.0 interface styles, button
 styles, color schemes, and density across your open windows. **Save** keeps
 the settings for your next session. **Esc** cancels the preview.
 
@@ -556,6 +563,19 @@ resume entries. Existing entries stay unchanged.
 
 ## Snapshots, change detection, and policy checks
 
+In the desktop development build, run a single lookup and select **Changes**
+on the toolbar or **Tools → Changes Since Snapshot…**. If you have no matching
+snapshot, give the result an optional label and choose **Save Active Result**.
+Next time, run the same lookup and open **Changes**. Select an older baseline
+from the list to compare against a different date.
+
+Whodis matches the target, operation and lookup settings, including DNS
+record types and resolvers. The comparison uses the result already on screen.
+**Copy change summary** copies the outcome and counts by section. Names,
+paths, before and after values, and error details stay out of the clipboard.
+If the result expires, close the dialog and choose **Run Again** on the
+toolbar. This starts a new lookup using your current settings.
+
 Eligible local observations can be saved as snapshots. Dedicated API-token and
 TSIG-secret fields, raw DNS packets, request IDs, and timings are removed before
 storage. Snapshot eligibility excludes transfers, remote or path diagnoses,
@@ -576,9 +596,11 @@ the snapshot, opt in explicitly with `whodis diff production --live
 --allow-snapshot-endpoints`.
 
 Diffs are semantic and deterministic: record ordering and TTL churn are ignored
-unless `--include-ttl` is requested. A provider failure makes its section
-uncertain instead of manufacturing a removal. Exit status `5` means material
-changes were found; `6` means the comparison was incomplete.
+unless `--include-ttl` is requested. A provider failure marks its section
+uncertain. A scope mismatch means the results cannot be compared.
+Exit status `5` means material changes were found, even if another section
+is incomplete. Status `6` means a warning prevented a conclusive comparison
+and no changes were confirmed.
 
 `whodis check` turns the same reports into CI- and monitoring-friendly policy
 results:

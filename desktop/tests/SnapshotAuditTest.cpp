@@ -266,7 +266,7 @@ TEST_CASE("snapshot diff renders changes and scopes endpoint consent to the sele
     CHECK(cells[2].text == "a" && cells[3].text == "b");
     CHECK((cells[2].background == nuski::blend({210, 60, 55, 60}, scene.ctx.theme.surface)));
     CHECK((cells[3].background == nuski::blend({20, 177, 80, 60}, scene.ctx.theme.surface)));
-    CHECK(scene.status() == "1 changes  cached");
+    CHECK(scene.status() == "Comparison incomplete.  cached");
     scene.audit();
 
     scene.click("diffLive");

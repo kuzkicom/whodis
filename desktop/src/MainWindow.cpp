@@ -314,6 +314,12 @@ void MainWindow::buildMenus()
     add("appearance", "Appearance…", [this] { openAppearance(); });
     menu("View");
     add("palette", "Command Palette…", [this] { openPalette(); }, Key::K, "Ctrl+K");
+    add("changes", "Changes Since Snapshot…", [this] {
+        auto* stack = OverlayStack::ancestor(*this);
+        auto* ctx = contextPtr();
+        if (stack && ctx && !currentToken().empty())
+            SnapshotAuditDialog::openChanges(*stack, *ctx, engine_, currentToken());
+    });
     add("audit", "Snapshots, Diff and Policy Check…", [this] { openAudit(); });
     add("compareTabs", "Compare Tabs Side by Side…", [this] { compareTabs(); });
     add("dns.compare", "Compare DNS Resolvers", [this] { startOperation("dns.compare"); });
@@ -359,6 +365,18 @@ void MainWindow::buildToolbar()
     add("back", "Back");
     add("forward", "Forward");
     add("saveCurrent", "Save Result");
+    add("changes", "Changes");
+    toolbar_.at("changes")->tooltip = "Compare this result with a saved snapshot without another lookup.";
+    runAgain_ = &row.emplace<Button>("Run Again", ButtonVariant::Ghost);
+    runAgain_->semanticId = "runAgain";
+    runAgain_->visible = false;
+    runAgain_->tooltip = "Repeat the displayed lookup with your current settings.";
+    keep(runAgain_->clicked.connect(nuski::WeakRef(*this), [](MainWindow& self) {
+        if (self.current_->position < 0 || !self.runAgain_->visible)
+            return;
+        const auto& entry = self.current_->history[self.current_->position];
+        self.startOperation(entry.operation, entry.target);
+    }));
     add("copyFullResultAction", "Copy Full Result");
     add("copySelectionAction", "Copy Selection");
     add("advanced", "Advanced");
@@ -587,6 +605,11 @@ void MainWindow::updateActions()
     actions_.setEnabled("back", idle && current_->position > 0);
     actions_.setEnabled("forward", idle && std::size_t(current_->position + 1) < current_->history.size());
     actions_.setEnabled("saveCurrent", !currentToken().empty());
+    toolbar_.at("changes")->visible = engine_.supports("active_changes");
+    actions_.setEnabled("changes", engine_.supports("active_changes") && !currentToken().empty());
+    const auto* entry = current_->position < 0 ? nullptr : &current_->history[current_->position];
+    runAgain_->visible = ready && entry && !entry->unavailableReason.empty()
+        && entry->operation != "dns.transfer" && trimAscii(target_->text()) == entry->target;
     actions_.setEnabled("saveRedacted", !currentToken().empty() && engine_.protocolVersion() >= 6);
     actions_.setEnabled("audit", engine_.isReady() && engine_.protocolVersion() >= 6);
     const auto reports = std::ranges::count_if(investigations_, [](const auto& tab) { return tab->position >= 0; });

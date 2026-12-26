@@ -10,6 +10,34 @@ import (
 	"github.com/Alex9001/whodis/v2"
 )
 
+const scopeMismatchWarning = "snapshot request scope or target set differs"
+
+// Summary distinguishes a verified absence of changes from a comparison that
+// could not establish one. It contains no report values or provider messages.
+func (set ChangeSet) Summary() string {
+	if len(set.Warnings) == 1 && set.Warnings[0] == scopeMismatchWarning {
+		return "Not comparable. The targets or lookup settings differ."
+	}
+	count := len(set.Changes)
+	if len(set.Warnings) > 0 {
+		if count == 0 {
+			return "Comparison incomplete. No changes could be confirmed."
+		}
+		return "Comparison incomplete. " + changeCount(count)
+	}
+	if count == 0 {
+		return "No material changes."
+	}
+	return changeCount(count)
+}
+
+func changeCount(n int) string {
+	if n == 1 {
+		return "1 confirmed change."
+	}
+	return strconv.Itoa(n) + " confirmed changes."
+}
+
 // Diff compares two snapshots without performing network activity.
 func Diff(before, after Snapshot, options DiffOptions) (ChangeSet, error) {
 	if err := validateSnapshot(before); err != nil {
@@ -28,7 +56,7 @@ func Diff(before, after Snapshot, options DiffOptions) (ChangeSet, error) {
 		return ChangeSet{}, err
 	}
 	if !same {
-		result.Warnings = append(result.Warnings, "snapshot request scope or target set differs")
+		result.Warnings = append(result.Warnings, scopeMismatchWarning)
 		return result, nil
 	}
 	left, leftWarnings, leftUncertain := flattenBatch(before, options)

@@ -87,7 +87,7 @@ private:
     std::map<std::string, Button*> toolbar_;
     nuski::ui::LineEdit *target_, *customTypes_;
     PrivacyPreview* preview_;
-    Button* previewButton_;
+    Button *previewButton_, *runAgain_;
     Button *lookup_, *inspect_, *dns_, *diagnose_, *investigate_, *batch_, *cancel_, *runDNS_;
     nuski::ui::ProgressBar* progress_;
     nuski::ui::FlexBox *dnsBar_, *banner_;

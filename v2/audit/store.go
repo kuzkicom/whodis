@@ -1,6 +1,7 @@
 package audit
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -9,6 +10,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"slices"
 	"sort"
 	"strings"
 	"syscall"
@@ -168,6 +170,19 @@ func (store *FileStore) List() ([]Metadata, error) {
 }
 
 func (store *FileStore) list(onParse func(id string)) ([]Metadata, error) {
+	return store.scan(context.Background(), onParse, nil)
+}
+
+// ListCompatible returns saved baselines, newest first, that Diff can compare
+// with current. It never persists the active result or updates the index.
+func (store *FileStore) ListCompatible(ctx context.Context, current Snapshot) ([]Metadata, error) {
+	if err := validateSnapshot(current); err != nil {
+		return nil, err
+	}
+	return store.scan(ctx, nil, &current)
+}
+
+func (store *FileStore) scan(ctx context.Context, onParse func(id string), current *Snapshot) ([]Metadata, error) {
 	entries, err := os.ReadDir(store.Directory)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, nil
@@ -178,8 +193,15 @@ func (store *FileStore) list(onParse func(id string)) ([]Metadata, error) {
 	cached, indexValid := store.loadIndex()
 	dirty := !indexValid
 	nextEntries := make(map[string]snapshotIndexEntry, len(entries))
+	var want Metadata
+	if current != nil {
+		want = snapshotMetadata(*current, "")
+	}
 	var items []Metadata
 	for _, entry := range entries {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		if entry.IsDir() || entry.Type()&os.ModeSymlink != 0 || !strings.HasSuffix(entry.Name(), ".whodis.json") {
 			continue
 		}
@@ -193,16 +215,16 @@ func (store *FileStore) list(onParse func(id string)) ([]Metadata, error) {
 			continue
 		}
 		fullPath := filepath.Join(store.Directory, name)
-		if indexValid {
-			if cachedEntry, ok := cached.Entries[name]; ok && cachedEntry.matches(id, info) {
-				metadata := cachedEntry.Metadata
+		if cachedEntry, ok := cached.Entries[name]; ok && cachedEntry.matches(id, info) {
+			metadata := cachedEntry.Metadata
+			if current == nil {
 				metadata.Path = fullPath
-				nextEntries[name] = snapshotIndexEntry{
-					Size:            info.Size(),
-					ModTimeUnixNano: info.ModTime().UnixNano(),
-					Metadata:        metadata,
-				}
+				nextEntries[name] = cachedEntry
 				items = append(items, metadata)
+				continue
+			}
+			// Metadata can exclude unrelated candidates but never proves a match.
+			if !slices.Equal(want.Operations, metadata.Operations) || !slices.Equal(want.Targets, metadata.Targets) {
 				continue
 			}
 		}
@@ -212,6 +234,16 @@ func (store *FileStore) list(onParse func(id string)) ([]Metadata, error) {
 		}
 		snapshot, readErr := store.readID(id)
 		if readErr != nil {
+			continue
+		}
+		if current != nil {
+			match, err := sameScope(snapshot, *current)
+			if err != nil {
+				return nil, err
+			}
+			if match {
+				items = append(items, snapshotMetadata(snapshot, ""))
+			}
 			continue
 		}
 		metadata := snapshotMetadata(snapshot, fullPath)
@@ -225,8 +257,8 @@ func (store *FileStore) list(onParse func(id string)) ([]Metadata, error) {
 	if indexValid && len(cached.Entries) != len(nextEntries) {
 		dirty = true
 	}
-	sort.Slice(items, func(left, right int) bool { return items[left].CreatedAt.After(items[right].CreatedAt) })
-	if dirty {
+	sort.SliceStable(items, func(left, right int) bool { return items[left].CreatedAt.After(items[right].CreatedAt) })
+	if dirty && current == nil {
 		_ = store.writeIndex(snapshotIndex{Version: indexSchemaVersion, Entries: nextEntries})
 	}
 	return items, nil

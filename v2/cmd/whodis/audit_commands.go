@@ -804,8 +804,8 @@ func webhookPort(u *url.URL) string {
 
 func renderHumanDiff(changes audit.ChangeSet) string {
 	var builder strings.Builder
-	if len(changes.Changes) == 0 {
-		builder.WriteString("No material changes.\n")
+	if len(changes.Changes) == 0 || len(changes.Warnings) != 0 {
+		fmt.Fprintln(&builder, changes.Summary())
 	}
 	for _, change := range changes.Changes {
 		fmt.Fprintf(&builder, "%s\t%s\n", strings.ToUpper(string(change.Kind)), change.Path)
@@ -835,9 +835,13 @@ func renderHumanCheck(check audit.CheckReport) string {
 func renderMarkdownDiff(changes audit.ChangeSet) string {
 	var builder strings.Builder
 	builder.WriteString("# Whodis semantic diff\n\n")
-	if len(changes.Changes) == 0 {
-		builder.WriteString("No material changes.\n")
-	} else {
+	if len(changes.Changes) == 0 || len(changes.Warnings) != 0 {
+		fmt.Fprintln(&builder, changes.Summary())
+	}
+	if len(changes.Changes) != 0 {
+		if len(changes.Warnings) > 0 {
+			builder.WriteByte('\n')
+		}
 		builder.WriteString("| Change | Path | Before | After |\n| --- | --- | --- | --- |\n")
 		for _, change := range changes.Changes {
 			fmt.Fprintf(&builder, "| %s | `%s` | %s | %s |\n", change.Kind, markdownAuditCell(change.Path), markdownAuditCell(strings.Join(change.Before, "; ")), markdownAuditCell(strings.Join(change.After, "; ")))

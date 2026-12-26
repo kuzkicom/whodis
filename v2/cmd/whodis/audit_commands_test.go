@@ -248,3 +248,58 @@ func TestDeliveryStopsAtCrossOriginRedirect(t *testing.T) {
 		t.Fatalf("delivery code %d, requests %d, stderr %s", code, calls, &stderr)
 	}
 }
+
+func TestDiffOnlyClaimsNoChangesForCompleteComparisons(t *testing.T) {
+	dir := t.TempDir()
+	for _, key := range []string{"XDG_DATA_HOME", "LOCALAPPDATA", "HOME", "USERPROFILE"} {
+		t.Setenv(key, dir)
+	}
+	rt := offlineRuntime(t, dir)
+	subject, err := whodis.ParseSubject("example.test", whodis.OperationInspect)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, test := range []struct {
+		name                       string
+		changed, timeout, mismatch bool
+		code                       int
+		headline                   string
+	}{
+		{"baseline", false, false, false, 0, "No material changes."},
+		{"changed", true, false, false, 5, "registrar"},
+		{"incomplete", false, true, false, 6, "Comparison incomplete."},
+		{"partial", true, true, false, 5, "Comparison incomplete."},
+		{"mismatch", false, false, true, 6, "Not comparable."},
+	} {
+		req := whodis.Request{Operation: whodis.OperationInspect, Target: "example.test"}
+		registration := fakeRegistrationResult(subject, "Initial registrar")
+		registration.Object.Events = nil
+		report := whodis.Report{SchemaVersion: whodis.ReportSchemaVersion, Operation: req.Operation, Subject: subject, Registration: &registration}
+		if test.changed {
+			report.Registration.Object.Registrar = "New registrar"
+		}
+		if test.timeout {
+			report.Errors = []whodis.OperationError{{Provider: "dns", Kind: whodis.ErrorUnavailable, Message: "DNS unavailable"}}
+		}
+		if test.mismatch {
+			req.DNS.Types = []string{"MX"}
+		}
+		batch := whodis.BatchReport{SchemaVersion: whodis.ReportSchemaVersion, Reports: []whodis.Report{report}}
+		if _, err := saveBatchSnapshot([]whodis.Request{req}, batch, test.name); err != nil {
+			t.Fatal(err)
+		}
+		for _, markdown := range []bool{false, true} {
+			args := []string{"diff", "baseline", test.name}
+			if markdown {
+				args = append(args, "--markdown")
+			}
+			code, out, stderr := runCLIForTest(t, rt, args...)
+			if code != test.code || !strings.Contains(out, test.headline) || strings.Contains(out, "No material changes.") != (test.code == 0) {
+				t.Errorf("%v: got %d %s %s", args, code, out, stderr)
+			}
+			if test.timeout && !strings.Contains(out, "DNS unavailable") || test.changed && !strings.Contains(out, "New registrar") {
+				t.Errorf("%v missing warning or confirmed change: %s", args, out)
+			}
+		}
+	}
+}

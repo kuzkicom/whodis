@@ -1,6 +1,6 @@
 # Whodis desktop application
 
-`whodis-gui` is a native C++20 workbench built with **Nuski v0.3.0**. It
+`whodis-gui` is a native C++20 workbench built with **Nuski v0.4.0**. It
 shares the Go lookup library with the `whodis` CLI and bundles a private
 `whodis-gui-engine` helper, so you can run it without installing the CLI.
 
@@ -29,6 +29,16 @@ Research, Related, DNS, Compare, Delegation, Services, Findings, Contacts, and
 Raw tabs. The separate streaming batch workspace also supports Investigate,
 live search and status filtering, retry-failed, and privacy-redacted CSV, TSV,
 or JSON exports.
+
+After a single lookup, select **Changes** on the toolbar or
+**Tools → Changes Since Snapshot…**. The list starts with the newest saved
+snapshot matching the target, operation and settings. Pick a different
+baseline to compare again offline. **Save Active Result** explicitly creates
+a new snapshot. **Copy change summary** copies the comparison outcome and
+section counts only. If the result expires, close the dialog and choose
+**Run Again** to repeat the lookup with your current settings.
+Use **Snapshots, Diff and Policy Check…** for
+saved-to-saved comparisons and explicit live replays.
 
 Open **Privacy preview** in either window to review the current settings.
 Choose an operation in the main window or change the batch mode. The panel
@@ -116,7 +126,13 @@ operations use `run`; the old registration-only bridge was removed. The helper
 is a private implementation detail rather than a second public command-line
 interface.
 
-New v6 helpers advertise `preview` and `result_expiry` in `hello.capabilities`.
+New v6 helpers advertise `preview`, `result_expiry` and `active_changes` in `hello.capabilities`.
+The last capability enables `snapshot.compatible` with a single result token.
+It returns a description of the lookup and matching snapshot metadata in
+newest-first order. The desktop calls `check.run` with the token and baseline
+ID and reads its `changes` field. Comparisons include optional `display`
+metadata for grouping rows and copying the redacted brief. Older helpers keep
+the existing snapshot tools.
 The optional `hello.limits` object supplies the batch size and worker bounds.
 Older v6 helpers and v5 sessions use the existing defaults of 1,000 targets,
 four workers and a 32-worker maximum. The preview is hidden when unsupported.

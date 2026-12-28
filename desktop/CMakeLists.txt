@@ -36,7 +36,7 @@ else()
         include(FetchContent)
         FetchContent_Declare(
             Nuski
-            GIT_REPOSITORY https://github.com/cyberfracture/nuski.git
+            GIT_REPOSITORY https://github.com/kuzkicom/nuski.git
             GIT_TAG "${NUSKI_GIT_TAG}"
         )
         FetchContent_MakeAvailable(Nuski)

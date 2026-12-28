@@ -86,7 +86,7 @@ GPU rendering is unavailable.
 Install Go 1.26 or newer, Git, CMake, Ninja, and a C++20 compiler. On minimal
 Linux systems, install a TrueType font such as DejaVu Sans (`fonts-dejavu-core`
 on Ubuntu). From the repository root, build with the pinned
-[Nuski](https://github.com/cyberfracture/nuski) revision and run the tests.
+[Nuski](https://github.com/kuzkicom/nuski) revision and run the tests.
 
 ```bash
 cmake -S desktop -B build-gui -G Ninja \

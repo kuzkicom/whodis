@@ -4,9 +4,9 @@ go 1.26.0
 
 require (
 	github.com/ameshkov/dnscrypt/v2 v2.4.0
-	github.com/mattn/go-runewidth v0.0.31
-	github.com/miekg/dns v1.1.73
-	github.com/projectdiscovery/wappalyzergo v0.3.7
+	github.com/mattn/go-runewidth v0.0.34
+	github.com/miekg/dns v1.1.74
+	github.com/projectdiscovery/wappalyzergo v0.3.15
 	github.com/quic-go/quic-go v0.66.0
 	golang.org/x/net v0.65.0
 	golang.org/x/sys v0.51.0

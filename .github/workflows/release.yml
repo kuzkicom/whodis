@@ -76,7 +76,7 @@ jobs:
           printf '%s  %s\n' "$LINUXDEPLOY_SHA256" linuxdeploy | sha256sum --check --strict
           chmod +x linuxdeploy
       - name: Install pinned Syft
-        uses: anchore/sbom-action/download-syft@66cbf4bc1f1c0d2edc94016e65bc221b6bb0ad6c # v0.24.3
+        uses: anchore/sbom-action/download-syft@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
         with:
           syft-version: ${{ env.SYFT_VERSION }}
       - name: Build AppImage
@@ -185,7 +185,7 @@ jobs:
         with:
           arch: ${{ matrix.msvc_arch }}
       - name: Install pinned Syft
-        uses: anchore/sbom-action/download-syft@66cbf4bc1f1c0d2edc94016e65bc221b6bb0ad6c # v0.24.3
+        uses: anchore/sbom-action/download-syft@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
         with:
           syft-version: ${{ env.SYFT_VERSION }}
       - name: Package and test the Windows installer
@@ -210,7 +210,7 @@ jobs:
           go-version: ${{ env.GO_VERSION }}
           cache-dependency-path: v2/go.sum
       - name: Install pinned Syft
-        uses: anchore/sbom-action/download-syft@66cbf4bc1f1c0d2edc94016e65bc221b6bb0ad6c # v0.24.3
+        uses: anchore/sbom-action/download-syft@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
         with:
           syft-version: ${{ env.SYFT_VERSION }}
       - name: Build universal app and DMG
@@ -471,7 +471,7 @@ jobs:
           path: .release-assets/gui
           merge-multiple: true
       - name: Install pinned Syft
-        uses: anchore/sbom-action/download-syft@66cbf4bc1f1c0d2edc94016e65bc221b6bb0ad6c # v0.24.3
+        uses: anchore/sbom-action/download-syft@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
         with:
           syft-version: ${{ env.SYFT_VERSION }}
       - name: Vet, test, and analyze release source
